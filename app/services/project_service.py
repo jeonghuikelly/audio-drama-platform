@@ -77,6 +77,22 @@ def create_project(
     return project
 
 
+def update_project(db: Session, project: Project, title: str | None, description: str | None) -> Project:
+    """작품명/작품 설명 수정. (원고 파일은 수정 대상 아님)"""
+    title, description = validate_project_input(title, description)
+    old_title = project.title
+    project.title = title
+    project.description = description
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(project)
+    logger.info("작품 정보 수정: id=%s, title=%r → %r", project.id, old_title, project.title)
+    return project
+
+
 def attach_manuscript(db: Session, project: Project, file_obj, original_filename: str | None) -> Project:
     """원고 없이 등록된 작품에 원고를 추가한다.
 

@@ -32,6 +32,7 @@ class Special(str, Enum):
     DREAM = "꿈"
     LETTER = "편지"
     NOTE = "쪽지"
+    OTHER = "기타"  # 그 밖의 특수 장면 (씬 열에 상황을 적음)
 
 
 # 배역 열에 자동으로 들어가는 이름
@@ -60,6 +61,26 @@ class ScriptLine:
     text_uncertain: bool = False  # 해설/대사/속마음 판별 모호 → 대사 열 빨간 글씨
     scene_uncertain: bool = False  # 장소 불명확/유추 → 씬 열 빨간 글씨
     hints: list[str] = field(default_factory=list)  # 원고 서식 단서 등 (AI 변환용 참고)
+    speaker_confidence: float | None = None  # AI가 매긴 화자 확신도 (검증/통계용)
+
+    def to_dict(self) -> dict:
+        return {
+            "type": self.type.value, "text": self.text, "character": self.character,
+            "scene": self.scene, "note": self.note, "special": self.special.value,
+            "muffled": self.muffled, "speaker_uncertain": self.speaker_uncertain,
+            "text_uncertain": self.text_uncertain, "scene_uncertain": self.scene_uncertain,
+            "hints": list(self.hints), "speaker_confidence": self.speaker_confidence,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ScriptLine":
+        return cls(
+            type=LineType(d["type"]), text=d.get("text", ""), character=d.get("character", ""),
+            scene=d.get("scene", ""), note=d.get("note", ""), special=Special(d.get("special", "")),
+            muffled=d.get("muffled", False), speaker_uncertain=d.get("speaker_uncertain", False),
+            text_uncertain=d.get("text_uncertain", False), scene_uncertain=d.get("scene_uncertain", False),
+            hints=list(d.get("hints", [])), speaker_confidence=d.get("speaker_confidence"),
+        )
 
     def display_character(self) -> str:
         if self.type in (LineType.DIVIDER, LineType.SCENE_CHANGE):
@@ -107,3 +128,16 @@ class Episode:
 class Script:
     title: str
     episodes: list[Episode] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "title": self.title,
+            "episodes": [{"title": e.title, "lines": [l.to_dict() for l in e.lines]} for e in self.episodes],
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Script":
+        return cls(
+            title=d["title"],
+            episodes=[Episode(e["title"], [ScriptLine.from_dict(l) for l in e["lines"]]) for e in d["episodes"]],
+        )

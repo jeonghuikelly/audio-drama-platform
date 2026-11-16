@@ -199,3 +199,34 @@ def test_download_without_manuscript(client):
 
 def test_download_not_found(client):
     assert client.get("/projects/9999/script-draft.xlsx").status_code == 404
+
+
+def _pid(res):
+    return res.headers["location"].split("/")[2].split("?")[0]
+
+
+def test_edit_project(client):
+    pid = _pid(_create(client, title="원래 제목", description="원래 설명"))
+    res = client.post(f"/projects/{pid}/edit", data={"title": "  바뀐 제목 ", "description": "바뀐 설명"},
+                      follow_redirects=False)
+    assert res.status_code == 303 and res.headers["location"].endswith("?updated=1")
+    page = client.get(res.headers["location"]).text
+    assert "작품 정보가 수정되었습니다" in page
+    assert "바뀐 제목" in page and "바뀐 설명" in page
+    assert "바뀐 제목" in client.get("/").text  # 목록에도 반영
+
+
+def test_edit_project_validation(client):
+    pid = _pid(_create(client, title="원래 제목"))
+    res = client.post(f"/projects/{pid}/edit", data={"title": "   ", "description": "x"})
+    assert res.status_code == 400
+    assert "작품명을 입력해 주세요" in res.text
+    assert "<details class=\"edit-box\" open>" in res.text  # 오류 시 수정 폼 열린 상태 유지
+    assert "원래 제목" in client.get(f"/projects/{pid}").text  # 저장되지 않음
+
+    res = client.post(f"/projects/{pid}/edit", data={"title": "가" * 101})
+    assert res.status_code == 400 and "100자 이하" in res.text
+
+
+def test_edit_project_not_found(client):
+    assert client.post("/projects/9999/edit", data={"title": "x"}).status_code == 404

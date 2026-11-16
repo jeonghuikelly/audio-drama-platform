@@ -10,9 +10,16 @@ from app.database import Base
 STATUS_REGISTERED = "registered"  # 작품 등록됨 (원고 없음)
 STATUS_UPLOADED = "uploaded"  # 원고 업로드 완료
 
+STATUS_CONVERTING = "converting"  # AI 대본 변환 중
+STATUS_CONVERTED = "converted"  # AI 대본 변환 완료
+STATUS_CONVERT_FAILED = "convert_failed"  # AI 대본 변환 실패
+
 STATUS_LABELS = {
     STATUS_REGISTERED: "등록됨",
     STATUS_UPLOADED: "원고 업로드 완료",
+    STATUS_CONVERTING: "AI 변환 중",
+    STATUS_CONVERTED: "AI 대본 완료",
+    STATUS_CONVERT_FAILED: "AI 변환 실패",
 }
 
 

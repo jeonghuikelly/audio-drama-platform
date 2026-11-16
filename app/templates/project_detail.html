@@ -5,6 +5,7 @@
 
 {% if created %}<div class="alert alert-success">작품이 등록되었습니다.</div>{% endif %}
 {% if uploaded %}<div class="alert alert-success">원고가 업로드되었습니다.</div>{% endif %}
+{% if updated %}<div class="alert alert-success">작품 정보가 수정되었습니다.</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 <div class="page-head">
@@ -21,6 +22,22 @@
     <dt>등록일</dt><dd>{{ project.created_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
     <dt>수정일</dt><dd>{{ project.updated_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
   </dl>
+
+  <details class="edit-box" {% if edit_open %}open{% endif %}>
+    <summary class="btn btn-small">작품 정보 수정</summary>
+    <form class="form" method="post" action="/projects/{{ project.id }}/edit">
+      <label for="edit-title">작품명 <span class="req">*</span></label>
+      <input id="edit-title" name="title" type="text" required maxlength="{{ TITLE_MAX_LENGTH }}"
+             value="{{ edit_form.title }}">
+      <label for="edit-description">작품 설명</label>
+      <textarea id="edit-description" name="description" rows="4"
+                maxlength="{{ DESCRIPTION_MAX_LENGTH }}">{{ edit_form.description }}</textarea>
+      <div class="actions">
+        <a class="btn" href="/projects/{{ project.id }}">취소</a>
+        <button class="btn btn-primary" type="submit">저장</button>
+      </div>
+    </form>
+  </details>
 </section>
 
 <section class="card">
@@ -88,9 +105,71 @@
       <a class="btn btn-primary" href="/projects/{{ project.id }}/script-draft.xlsx">대본 초안 다운로드</a>
     </div>
   {% endif %}
-  <div class="actions-left">
-    <button class="btn" type="button" disabled>AI 대본 변환 (준비 중)</button>
-  </div>
+</section>
+
+<section class="card" id="ai-convert">
+  <h2>AI 대본 변환</h2>
+  <p class="hint">Claude가 초안의 화자·장소·특수 장면을 채웁니다. 원문은 바꾸지 않습니다.
+    화자 확신도 {{ (speaker_threshold * 100)|int }}% 이상만 배역을 확정하고, 미만은 <span class="mark-yellow">이름?</span>으로 표시합니다.
+    · 연동 {{ "Claude Code CLI (요금제 사용량)" if claude_backend == "cli" else "Anthropic API (토큰 과금)" }}
+    · 모델 {{ claude_model }} / effort {{ claude_effort }}</p>
+
+  {% if job %}
+    <div class="job-box job-{{ job.status }}">
+      <div class="job-head">
+        <strong>최근 작업 #{{ job.id }}</strong>
+        <span class="badge badge-job-{{ job.status }}">{{ job.status_label }}</span>
+        <span class="muted">{{ job.episode_from }}~{{ job.episode_to }}화 · {{ job.created_at.strftime("%m-%d %H:%M") }}</span>
+      </div>
+      {% if job.is_active %}
+        <div class="progress"><div class="progress-bar" style="width: {{ job.progress_percent }}%"></div></div>
+        <p class="hint">{{ job.done_chunks }}/{{ job.total_chunks or "?" }} 구간 · {{ job.current_label or "준비 중" }}
+          · 화면이 5초마다 자동으로 새로고침됩니다.</p>
+        <meta http-equiv="refresh" content="5">
+      {% endif %}
+      {% if job.error %}<div class="alert alert-error">{{ job.error }}</div>{% endif %}
+      <p class="hint">토큰: 입력 {{ "{:,}".format(job.input_tokens) }} · 출력 {{ "{:,}".format(job.output_tokens) }}
+        · 캐시 쓰기 {{ "{:,}".format(job.cache_write_tokens) }} · 캐시 읽기 {{ "{:,}".format(job.cache_read_tokens) }}
+        · 예상 비용 약 ${{ "%.3f"|format(job.cost_usd) }}</p>
+    </div>
+  {% endif %}
+
+  {% if completed_job %}
+    {% set s = completed_summary %}
+    <div class="draft-box">
+      <div>
+        <strong>AI 대본 XLSX (작업 #{{ completed_job.id }}, {{ completed_job.episode_from }}~{{ completed_job.episode_to }}화)</strong>
+        {% if s.speaker_lines %}
+        <p class="hint">화자 {{ s.speaker_lines }}행 중 확정 {{ s.speaker_confirmed }} ·
+          추정(<span class="mark-yellow">이름?</span>) {{ s.speaker_guessed }} · 미상(<span class="mark-yellow">?</span>) {{ s.speaker_unknown }}
+          · 배역 {{ s.characters }}명</p>
+        {% endif %}
+      </div>
+      <a class="btn btn-primary" href="/projects/{{ project.id }}/script-ai.xlsx">AI 대본 다운로드</a>
+    </div>
+  {% endif %}
+
+  {% if backend_problem %}
+    <div class="alert alert-warn">{{ backend_problem }}</div>
+  {% elif analysis and not (job and job.is_active) %}
+    <form class="form convert-form" method="post" action="/projects/{{ project.id }}/convert"
+          onsubmit="return confirm('{{ "Claude 요금제 사용량이 차감됩니다." if claude_backend == "cli" else "Claude API 비용이 발생합니다." }} 진행할까요?');">
+      <label>변환 범위</label>
+      <div class="range-row">
+        <select name="episode_from">
+          {% for ep in analysis.episodes %}<option value="{{ loop.index }}">{{ loop.index }}. {{ ep.title }}</option>{% endfor %}
+        </select>
+        <span>~</span>
+        <select name="episode_to">
+          {% for ep in analysis.episodes %}<option value="{{ loop.index }}" {% if loop.last %}selected{% endif %}>{{ loop.index }}. {{ ep.title }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-primary" type="submit">AI 대본 변환 시작</button>
+      </div>
+      <p class="hint">처음에는 1화만 변환해 결과와 비용을 확인해 보세요. 이미 변환한 구간은 다시 호출하지 않습니다(캐시).</p>
+    </form>
+  {% elif not analysis %}
+    <p class="muted">원고를 업로드하면 변환할 수 있습니다.</p>
+  {% endif %}
 </section>
 
 <section class="card placeholder">

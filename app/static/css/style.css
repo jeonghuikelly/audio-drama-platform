@@ -103,3 +103,25 @@ h2 { font-size: 18px; margin: 0 0 12px; }
 .mark-yellow { background: #ffff00; padding: 0 4px; color: #000; }
 .mark-red { color: #ff0000; font-weight: 600; }
 .actions-left { margin-top: 16px; }
+
+/* 작품 정보 수정 */
+.edit-box { margin-top: 16px; }
+.edit-box > summary { list-style: none; display: inline-block; }
+.edit-box > summary::-webkit-details-marker { display: none; }
+.edit-box[open] > summary { display: none; }
+.edit-box .form { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+
+/* AI 대본 변환 */
+.badge-converting { background: #e8eefc; color: #3730a3; }
+.badge-converted { background: var(--success-bg); color: var(--success); }
+.badge-convert_failed { background: var(--error-bg); color: var(--error); }
+.job-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
+.job-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.badge-job-queued, .badge-job-running { background: #e8eefc; color: #3730a3; }
+.badge-job-completed { background: var(--success-bg); color: var(--success); }
+.badge-job-failed { background: var(--error-bg); color: var(--error); }
+.progress { height: 8px; background: #eef0f3; border-radius: 999px; margin: 10px 0 4px; overflow: hidden; }
+.progress-bar { height: 100%; background: var(--primary); transition: width .3s; }
+.convert-form { margin-top: 12px; }
+.range-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.range-row select { padding: 7px; border: 1px solid var(--border); border-radius: 6px; font: inherit; max-width: 100%; }

@@ -5,7 +5,8 @@
 
 > - 지시서 001: 작품 관리 기본 골격 — 대시보드, 작품 등록, DOCX 업로드, 작품 상세 화면
 > - 지시서 002: 원고 분석(화 분할·통계) + 규칙 기반 **대본 초안 XLSX** 다운로드 (AI 미사용)
-> - AI 대본 변환·캐릭터/TTS 설정은 다음 단계에서 구현합니다.
+> - 지시서 003: 작품 정보 수정 + **Claude API 대본 변환** (화자·장소·특수 장면 주석, 확신도 80% 기준)
+> - 캐릭터/TTS 설정은 다음 단계에서 구현합니다.
 
 ## 1. 요구 사항
 
@@ -87,6 +88,9 @@ audio-drama-platform/
 | `GET /projects/{id}` | 작품 상세 화면 |
 | `POST /projects/{id}/manuscript` | 원고 없이 등록한 작품에 원고 추가 |
 | `GET /projects/{id}/script-draft.xlsx` | 대본 초안 XLSX 다운로드 |
+| `POST /projects/{id}/edit` | 작품명/작품 설명 수정 |
+| `POST /projects/{id}/convert` | AI 대본 변환 시작 (화 범위 지정) |
+| `GET /projects/{id}/script-ai.xlsx` | AI 대본 XLSX 다운로드 (최근 완료 작업) |
 | `GET /health` | 서버 동작 확인 |
 
 ## 7. 업로드 규칙
@@ -113,7 +117,24 @@ audio-drama-platform/
 - 초안에서 비워두는 것 (AI 변환 단계에서 채움): 대사 화자(`?` 노란색), 장소(`[?]` 빨간 글씨), 회상·상상·전화 판별
 - 해설 한 셀 최대 글자 수: `.env` 의 `NARRATION_MAX_CHARS` (기본 500)
 
-## 10. 문제 해결
+## 10. AI 대본 변환 (지시서 003)
+
+1. 연동 방식 선택 (`.env` 의 `CLAUDE_BACKEND`)
+   - `cli` (기본): Claude Code CLI 사용 → Claude 요금제 사용량에서 차감. Ubuntu 터미널에서 `claude` 실행 → `/login` 으로 1회 로그인 필요. 도구는 모두 끈 상태(`--tools ""`)로 호출하며 API 키는 CLI에 전달하지 않음
+   - `api`: `ANTHROPIC_API_KEY` 입력 (키가 워크스페이스에 묶여 있지 않으면 `ANTHROPIC_WORKSPACE_ID` 도 입력) → 토큰 과금
+   - `.env` 를 바꾼 뒤에는 서버 재시작
+2. 작품 상세 → "AI 대본 변환"에서 화 범위를 고르고 시작 → 진행률 자동 갱신 → 완료 후 다운로드
+
+- 방식: 규칙 기반 초안 행에 AI가 **주석만** 단다 (원문 보존). 지시문: `app/resources/prompts/convert_instructions.md`
+- 화자 확신도 `SPEAKER_CONFIDENCE_THRESHOLD`(기본 0.8) 이상만 배역 확정, 미만은 `이름?` 노란색 + F열 근거
+- 구간별 결과는 `data/uploads/{작품ID}/conversion/cache/` 에 저장 → 실패/재시작 후 다시 실행하면 이어서 진행 (이미 변환한 구간은 API 재호출 없음)
+- 비용/토큰은 화면과 `logs/app.log` 에 기록 (단가는 `.env` 의 `PRICE_*`)
+- 정확도 측정 (샘플 정답 대본과 비교):
+  ```bash
+  python -m tools.evaluate_conversion data/uploads/<작품ID>/conversion/job<작업ID>.json "docs/samples/<샘플대본>.xlsx"
+  ```
+
+## 11. 문제 해결
 
 - 오류가 나면 `logs/app.log` 를 먼저 확인하세요.
 - `Address already in use` → 이미 서버가 실행 중입니다. 기존 터미널을 종료하거나 `--port 8001` 로 실행하세요.

@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
-from app.services import file_service, project_service, script_service
+from app.services import conversion_service, file_service, project_service, script_service
+from app.services.conversion_service import ConversionStartError
 from app.services.docx_parser import ManuscriptParseError
 from app.services.file_service import FileValidationError
 from app.services.project_service import ProjectValidationError
@@ -102,8 +103,19 @@ def _analyze_safely(project):
         return None, "원고를 분석하지 못했습니다. (logs/app.log 참고)"
 
 
-def _render_detail(request: Request, project, error: str | None = None, status_code: int = 200):
+def _render_detail(
+    request: Request,
+    project,
+    error: str | None = None,
+    status_code: int = 200,
+    edit_form: dict | None = None,
+    db: Session | None = None,
+):
     analysis, analysis_error = _analyze_safely(project)
+    job = completed_job = None
+    if db is not None:
+        job = conversion_service.latest_job(db, project.id)
+        completed_job = conversion_service.latest_completed_job(db, project.id)
     return templates.TemplateResponse(
         request,
         "project_detail.html",
@@ -116,9 +128,107 @@ def _render_detail(request: Request, project, error: str | None = None, status_c
             "error": error,
             "analysis": analysis,
             "analysis_error": analysis_error,
+            "updated": request.query_params.get("updated") == "1",
+            # 수정 폼: 오류가 났을 때는 입력값을 유지한 채 폼을 열어 둔다
+            "edit_open": edit_form is not None,
+            "edit_form": edit_form or {"title": project.title, "description": project.description},
+            "job": job,
+            "completed_job": completed_job,
+            "completed_summary": conversion_service.job_summary(completed_job),
+            "backend_problem": config.claude_backend_problem(),
+            "claude_backend": config.CLAUDE_BACKEND,
+            "claude_model": config.CLAUDE_MODEL,
+            "claude_effort": config.CLAUDE_EFFORT,
+            "speaker_threshold": config.SPEAKER_CONFIDENCE_THRESHOLD,
         },
         status_code=status_code,
     )
+
+
+@router.post("/projects/{project_id}/convert", response_class=HTMLResponse)
+def start_conversion(
+    project_id: int,
+    request: Request,
+    episode_from: int = Form(1),
+    episode_to: int = Form(1),
+    db: Session = Depends(get_db),
+):
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    try:
+        conversion_service.start_conversion(db, project, episode_from, episode_to)
+    except (ConversionStartError, ManuscriptParseError) as exc:
+        logger.warning("AI 변환 시작 실패: project=%s: %s", project_id, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    except Exception:
+        logger.exception("AI 변환 시작 중 오류: project=%s", project_id)
+        return _render_detail(request, project, db=db, error="변환을 시작하지 못했습니다. (logs/app.log 참고)",
+                              status_code=500)
+    return RedirectResponse(url=f"/projects/{project_id}#ai-convert", status_code=303)
+
+
+@router.get("/projects/{project_id}/script-ai.xlsx")
+def download_ai_script(project_id: int, request: Request, db: Session = Depends(get_db)):
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    job = conversion_service.latest_completed_job(db, project_id)
+    if job is None:
+        return _render_detail(request, project, db=db, error="완료된 AI 변환 결과가 없습니다.", status_code=400)
+    try:
+        data, filename = conversion_service.build_ai_xlsx(project, job)
+    except FileNotFoundError as exc:
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    except Exception:
+        logger.exception("AI 대본 XLSX 생성 중 오류: project=%s job=%s", project_id, job.id)
+        return _render_detail(request, project, db=db, error="AI 대본 XLSX를 만들지 못했습니다. (logs/app.log 참고)",
+                              status_code=500)
+    return _xlsx_response(data, filename, f"script_ai_{project_id}.xlsx")
+
+
+def _xlsx_response(data, filename: str, ascii_name: str) -> StreamingResponse:
+    # 한글 파일명은 RFC 5987 형식(filename*)으로 전달
+    disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+    return StreamingResponse(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": disposition},
+    )
+
+
+@router.post("/projects/{project_id}/edit", response_class=HTMLResponse)
+def edit_project(
+    project_id: int,
+    request: Request,
+    title: str = Form(""),
+    description: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    form = {"title": title, "description": description}
+    try:
+        project_service.update_project(db, project, title, description)
+    except ProjectValidationError as exc:
+        logger.warning("작품 정보 수정 실패 (입력 오류): project=%s: %s", project_id, exc)
+        db.refresh(project)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400, edit_form=form)
+    except Exception:
+        logger.exception("작품 정보 수정 중 서버 오류: project=%s", project_id)
+        db.refresh(project)
+        return _render_detail(
+            request, project, db=db, error="서버 오류로 저장하지 못했습니다. (logs/app.log 참고)",
+            status_code=500, edit_form=form,
+        )
+    return RedirectResponse(url=f"/projects/{project_id}?updated=1", status_code=303)
 
 
 @router.get("/projects/{project_id}/script-draft.xlsx")
@@ -131,21 +241,14 @@ def download_script_draft(project_id: int, request: Request, db: Session = Depen
     try:
         data, filename = script_service.build_draft_xlsx(project)
     except ManuscriptParseError as exc:
-        return _render_detail(request, project, error=str(exc), status_code=400)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     except Exception:
         logger.exception("대본 초안 생성 중 오류: project=%s", project_id)
         return _render_detail(
-            request, project,
+            request, project, db=db,
             error="대본 초안을 만들지 못했습니다. (logs/app.log 참고)", status_code=500,
         )
-    # 한글 파일명은 RFC 5987 형식(filename*)으로 전달
-    ascii_name = f"script_draft_{project_id}.xlsx"
-    disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
-    return StreamingResponse(
-        data,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": disposition},
-    )
+    return _xlsx_response(data, filename, f"script_draft_{project_id}.xlsx")
 
 
 @router.get("/projects/{project_id}", response_class=HTMLResponse)
@@ -155,7 +258,7 @@ def project_detail(project_id: int, request: Request, db: Session = Depends(get_
         return templates.TemplateResponse(
             request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
         )
-    return _render_detail(request, project)
+    return _render_detail(request, project, db=db)
 
 
 @router.post("/projects/{project_id}/manuscript", response_class=HTMLResponse)
@@ -178,11 +281,11 @@ def upload_manuscript(
         )
     except FileValidationError as exc:
         logger.warning("원고 업로드 실패 (입력 오류): project=%s, file=%r: %s", project_id, filename, exc)
-        return _render_detail(request, project, error=str(exc), status_code=400)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     except Exception:
         logger.exception("원고 업로드 중 서버 오류: project=%s, file=%r", project_id, filename)
         return _render_detail(
-            request, project,
+            request, project, db=db,
             error="서버 오류로 업로드하지 못했습니다. (logs/app.log 참고)", status_code=500,
         )
     finally:
