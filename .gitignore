@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 가상환경
+.venv/
+venv/
+
+# 비밀 설정
+.env
+
+# 실행 데이터 (DB, 업로드 원고, 로그) - 폴더만 유지
+data/*.db
+data/*.db-journal
+data/uploads/*
+!data/uploads/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# 에디터/OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 샘플 원고/대본 (저작권 자료 - Git 업로드 금지)
+docs/samples/

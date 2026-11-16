@@ -1,0 +1,35 @@
+"""SQLite 데이터베이스 연결 설정."""
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+from app import config
+
+config.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+engine = create_engine(
+    f"sqlite:///{config.DATABASE_PATH}",
+    # FastAPI는 여러 스레드에서 요청을 처리하므로 SQLite 스레드 검사를 끈다.
+    connect_args={"check_same_thread": False},
+)
+
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    """모든 테이블 모델의 부모 클래스."""
+
+
+def init_db() -> None:
+    """테이블이 없으면 생성한다. (기존 데이터는 유지됨)"""
+    from app.models import project  # noqa: F401  모델을 등록하기 위해 import
+
+    Base.metadata.create_all(bind=engine)
+
+
+def get_db():
+    """요청마다 DB 세션을 열고, 끝나면 닫는다. (FastAPI 의존성)"""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

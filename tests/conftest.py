@@ -1,0 +1,48 @@
+"""테스트 공통 설정.
+
+실제 data/ 폴더를 건드리지 않도록 임시 폴더를 DB·업로드·로그 경로로 지정한다.
+(app 모듈을 import 하기 전에 환경변수를 먼저 설정해야 한다.)
+"""
+import io
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+_TMP = Path(tempfile.mkdtemp(prefix="ads-test-"))
+os.environ["DATABASE_PATH"] = str(_TMP / "test.db")
+os.environ["UPLOAD_DIR"] = str(_TMP / "uploads")
+os.environ["LOG_DIR"] = str(_TMP / "logs")
+os.environ["MAX_UPLOAD_SIZE_MB"] = "1"
+
+import pytest  # noqa: E402
+from docx import Document  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.database import Base, engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+@pytest.fixture()
+def client():
+    # 테스트마다 빈 DB / 빈 업로드 폴더에서 시작 (임시 폴더이므로 실제 데이터와 무관)
+    Base.metadata.drop_all(bind=engine)
+    shutil.rmtree(os.environ["UPLOAD_DIR"], ignore_errors=True)
+    with TestClient(app) as c:  # with 블록 안에서 lifespan(init_db) 실행
+        yield c
+
+
+@pytest.fixture()
+def upload_dir() -> Path:
+    return Path(os.environ["UPLOAD_DIR"])
+
+
+def make_docx_bytes(text: str = "제1화. 테스트 원고입니다.") -> bytes:
+    doc = Document()
+    doc.add_paragraph(text)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

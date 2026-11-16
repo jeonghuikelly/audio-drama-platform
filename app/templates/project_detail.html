@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ project.title }} - {{ APP_NAME }}{% endblock %}
+{% block content %}
+<p><a href="/">&larr; 작품 목록</a></p>
+
+{% if created %}<div class="alert alert-success">작품이 등록되었습니다.</div>{% endif %}
+{% if uploaded %}<div class="alert alert-success">원고가 업로드되었습니다.</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+
+<div class="page-head">
+  <h1>{{ project.title }}</h1>
+  <span class="badge badge-{{ project.status }}">{{ project.status_label }}</span>
+</div>
+
+<section class="card">
+  <h2>기본 정보</h2>
+  <dl class="info">
+    <dt>작품 ID</dt><dd>{{ project.id }}</dd>
+    <dt>작품명</dt><dd>{{ project.title }}</dd>
+    <dt>작품 설명</dt><dd class="pre">{{ project.description or "-" }}</dd>
+    <dt>등록일</dt><dd>{{ project.created_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
+    <dt>수정일</dt><dd>{{ project.updated_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
+  </dl>
+</section>
+
+<section class="card">
+  <h2>원고 파일</h2>
+  {% if project.stored_filename %}
+  <dl class="info">
+    <dt>업로드 상태</dt>
+    <dd>
+      {% if file_exists %}<span class="badge badge-uploaded">업로드 완료</span>
+      {% else %}<span class="badge badge-missing">파일 없음 (서버에서 파일을 찾을 수 없음)</span>{% endif %}
+    </dd>
+    <dt>원본 파일명</dt><dd>{{ project.original_filename }}</dd>
+    <dt>저장 파일명</dt><dd><code>{{ project.stored_filename }}</code></dd>
+    <dt>파일 크기</dt><dd>{{ file_size | filesize }}</dd>
+  </dl>
+  {% else %}
+  <p><span class="badge badge-registered">미업로드</span> 아직 원고가 등록되지 않았습니다.</p>
+  <form class="form" method="post" action="/projects/{{ project.id }}/manuscript"
+        enctype="multipart/form-data" data-upload-form data-max-mb="{{ MAX_UPLOAD_SIZE_MB }}">
+    <input name="manuscript" type="file" accept=".docx" required data-file-input>
+    <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_UPLOAD_SIZE_MB }}MB</p>
+    <p class="file-name" data-file-name>선택된 파일 없음</p>
+    <p class="alert alert-error hidden" data-file-error></p>
+    <div class="actions"><button class="btn btn-primary" type="submit">원고 업로드</button></div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>원고 분석</h2>
+  {% if analysis_error %}
+    <div class="alert alert-error" role="alert">{{ analysis_error }}</div>
+  {% elif not analysis %}
+    <p class="muted">원고를 업로드하면 화(챕터) 구성과 통계를 확인할 수 있습니다.</p>
+  {% else %}
+    {% set total = analysis.stats %}
+    <dl class="info">
+      <dt>책 제목</dt><dd>{{ analysis.book_title or "-" }}</dd>
+      <dt>목차 인식</dt><dd>{{ "목차를 찾아 화를 나눴습니다" if analysis.toc_found else "목차 없음 (제목 패턴으로 분할)" }}</dd>
+      <dt>전체</dt>
+      <dd>화 {{ analysis.episodes|length }}개 · 문단 {{ "{:,}".format(total.paragraphs) }} · {{ "{:,}".format(total.chars) }}자 · 대사 {{ "{:,}".format(total.dialogues) }} · 구분선(***) {{ total.dividers }} · 서식 표시 {{ total.markups }}</dd>
+    </dl>
+    {% for w in analysis.warnings %}<div class="alert alert-warn">{{ w }}</div>{% endfor %}
+
+    <div class="table-wrap analysis-table">
+      <table class="table">
+        <thead><tr><th>#</th><th>화 제목</th><th>문단</th><th>글자 수</th><th>대사</th><th>***</th><th>서식</th></tr></thead>
+        <tbody>
+        {% for ep in analysis.episodes %}{% set s = ep.stats %}
+          <tr>
+            <td>{{ loop.index }}</td><td>{{ ep.title }}</td><td>{{ s.paragraphs }}</td>
+            <td>{{ "{:,}".format(s.chars) }}</td><td>{{ s.dialogues }}</td><td>{{ s.dividers }}</td><td>{{ s.markups }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="draft-box">
+      <div>
+        <strong>대본 초안 XLSX (규칙 기반)</strong>
+        <p class="hint">대사/속마음/해설/구분선/메시지/상태창을 규칙으로 분류한 초안입니다.
+          화자는 <span class="mark-yellow">?</span>, 장소는 <span class="mark-red">[?]</span>로 표시되며 AI 변환 단계에서 채워집니다.</p>
+      </div>
+      <a class="btn btn-primary" href="/projects/{{ project.id }}/script-draft.xlsx">대본 초안 다운로드</a>
+    </div>
+  {% endif %}
+  <div class="actions-left">
+    <button class="btn" type="button" disabled>AI 대본 변환 (준비 중)</button>
+  </div>
+</section>
+
+<section class="card placeholder">
+  <h2>캐릭터 및 TTS 설정 <span class="soon">준비 중</span></h2>
+  <p>대본에서 추출한 등장인물별로 TTS 목소리를 지정하는 기능이 이곳에 추가될 예정입니다.</p>
+  <button class="btn" type="button" disabled>캐릭터 설정</button>
+</section>
+{% endblock %}

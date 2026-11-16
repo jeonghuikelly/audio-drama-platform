@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}신규 작품 등록 - {{ APP_NAME }}{% endblock %}
+{% block content %}
+<h1>신규 작품 등록</h1>
+
+{% if error %}
+<div class="alert alert-error" role="alert">{{ error }}</div>
+{% endif %}
+
+<form class="card form" method="post" action="/projects" enctype="multipart/form-data"
+      data-upload-form data-max-mb="{{ MAX_UPLOAD_SIZE_MB }}">
+  <label for="title">작품명 <span class="req">*</span></label>
+  <input id="title" name="title" type="text" required maxlength="{{ TITLE_MAX_LENGTH }}"
+         value="{{ form.title }}" placeholder="예) 달빛 아래의 검객">
+
+  <label for="description">작품 설명</label>
+  <textarea id="description" name="description" rows="5" maxlength="{{ DESCRIPTION_MAX_LENGTH }}"
+            placeholder="작품 줄거리, 장르 등을 입력하세요.">{{ form.description }}</textarea>
+
+  <label for="manuscript">원고 파일 (DOCX)</label>
+  <input id="manuscript" name="manuscript" type="file" accept=".docx" data-file-input>
+  <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_UPLOAD_SIZE_MB }}MB · 원고는 나중에 상세 화면에서 올릴 수도 있습니다.</p>
+  <p class="file-name" data-file-name>선택된 파일 없음</p>
+  <p class="alert alert-error hidden" data-file-error></p>
+
+  <div class="actions">
+    <a class="btn" href="/">취소</a>
+    <button class="btn btn-primary" type="submit">등록</button>
+  </div>
+</form>
+{% endblock %}

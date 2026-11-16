@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>작품 목록</h1>
+  <a class="btn btn-primary" href="/projects/new">+ 신규 작품 등록</a>
+</div>
+
+{% if projects %}
+<div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>작품명</th>
+        <th>원고 파일명</th>
+        <th>등록일</th>
+        <th>작업 상태</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in projects %}
+      <tr>
+        <td><a href="/projects/{{ p.id }}">{{ p.title }}</a></td>
+        <td>{{ p.original_filename or "-" }}</td>
+        <td>{{ p.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+        <td><span class="badge badge-{{ p.status }}">{{ p.status_label }}</span></td>
+        <td><a class="btn btn-small" href="/projects/{{ p.id }}">상세보기</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="empty">
+  <p>등록된 작품이 없습니다.</p>
+  <a class="btn btn-primary" href="/projects/new">첫 작품 등록하기</a>
+</div>
+{% endif %}
+{% endblock %}

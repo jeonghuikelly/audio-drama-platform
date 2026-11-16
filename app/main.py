@@ -1,0 +1,75 @@
+"""AI Audio Drama Studio - FastAPI 진입점.
+
+실행: uvicorn app.main:app --reload
+"""
+import logging
+from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app import config
+from app.database import init_db
+from app.routers import projects
+
+
+def setup_logging() -> None:
+    """콘솔과 logs/app.log 파일에 로그를 남긴다."""
+    config.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger()
+    if any(getattr(h, "_ads_handler", False) for h in root.handlers):
+        return  # 중복 설정 방지 (--reload 시)
+
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(
+        config.LOG_DIR / "app.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    file_handler._ads_handler = True
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    console_handler._ads_handler = True
+
+    root.setLevel(logging.INFO)
+    root.addHandler(file_handler)
+    root.addHandler(console_handler)
+
+
+setup_logging()
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    init_db()
+    logger.info("서버 시작: DB=%s, 업로드 폴더=%s", config.DATABASE_PATH, config.UPLOAD_DIR)
+    yield
+    logger.info("서버 종료")
+
+
+app = FastAPI(title=config.APP_NAME, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "app" / "static")), name="static")
+app.include_router(projects.router)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """404, 413 등 HTTP 오류를 사용자 친화적인 화면으로 보여준다."""
+    if exc.status_code == 404:
+        message = "요청한 페이지를 찾을 수 없습니다."
+    else:
+        message = f"요청을 처리할 수 없습니다. ({exc.status_code})"
+    logger.warning("HTTP %s: %s %s", exc.status_code, request.method, request.url.path)
+    return projects.templates.TemplateResponse(
+        request, "not_found.html", {"message": message}, status_code=exc.status_code
+    )
+
+
+@app.get("/health")
+def health():
+    """서버 동작 확인용."""
+    return {"status": "ok"}
