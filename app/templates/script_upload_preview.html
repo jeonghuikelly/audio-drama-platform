@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}업로드 미리보기 - {{ project.title }}{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}/script">&larr; 대본 검증·수정</a></p>
+<h1>XLSX 업로드 미리보기</h1>
+
+<section class="card">
+  <dl class="info">
+    <dt>파일</dt><dd>{{ preview.filename }}</dd>
+    <dt>내용</dt><dd>화 {{ preview.episodes }}개 · {{ "{:,}".format(preview.lines) }}행</dd>
+    <dt>변경</dt>
+    <dd>수정 {{ preview.changed }}행 · 추가 {{ preview.added }}행 · 삭제 {{ preview.removed }}행
+      {% if preview.episodes_added %}<br>새 화: {{ preview.episodes_added|join(", ") }}{% endif %}
+      {% if preview.episodes_removed %}<br><span class="mark-red">빠진 화: {{ preview.episodes_removed|join(", ") }}</span>
+        (적용하면 작업본에서도 빠집니다){% endif %}
+    </dd>
+  </dl>
+
+  {% if preview.episode_changes %}
+  <div class="table-wrap analysis-table">
+    <table class="table">
+      <thead><tr><th>화</th><th>수정</th><th>추가</th><th>삭제</th></tr></thead>
+      <tbody>{% for c in preview.episode_changes %}
+        <tr><td>{{ c.title }}</td><td>{{ c.changed }}</td><td>{{ c.added }}</td><td>{{ c.removed }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if preview.examples %}
+  <h2>변경 예시 (최대 {{ preview.examples|length }}건)</h2>
+  <div class="table-wrap">
+    <table class="table diff-table">
+      <thead><tr><th>화</th><th>행</th><th>이전</th><th>변경 후</th></tr></thead>
+      <tbody>{% for ex in preview.examples %}
+        <tr>
+          <td>{{ ex.episode }}</td><td>{{ ex.line or "-" }}</td>
+          <td class="diff-old">{% if ex.old %}<b>{{ ex.old.character }}</b> {{ ex.old.scene }} {{ ex.old.text }}{% if ex.old.note %}<br><span class="muted">{{ ex.old.note }}</span>{% endif %}{% else %}<span class="muted">(없음)</span>{% endif %}</td>
+          <td class="diff-new">{% if ex.new %}<b>{{ ex.new.character }}</b> {{ ex.new.scene }} {{ ex.new.text }}{% if ex.new.note %}<br><span class="muted">{{ ex.new.note }}</span>{% endif %}{% else %}<span class="muted">(삭제)</span>{% endif %}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if not preview.has_changes %}
+    <div class="alert alert-warn">현재 작업본과 달라진 내용이 없습니다.</div>
+  {% endif %}
+
+  <div class="actions">
+    <form method="post" action="/projects/{{ project.id }}/script/upload/cancel">
+      <button class="btn" type="submit">취소</button>
+    </form>
+    <form method="post" action="/projects/{{ project.id }}/script/upload/apply"
+          onsubmit="return confirm('업로드한 내용으로 작업본을 바꿉니다. 현재 상태는 자동 백업됩니다. 적용할까요?');">
+      <button class="btn btn-primary" type="submit">적용</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

@@ -28,7 +28,7 @@ from app.models.script import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "convert-v1"  # 지시문/스키마를 바꾸면 올린다 (캐시 무효화)
+PROMPT_VERSION = "convert-v2"  # 지시문/스키마를 바꾸면 올린다 (캐시 무효화)
 CONTEXT_LINES = 8  # 덩어리 앞에 붙이는 "이전 문맥" 행 수
 MIN_SPLIT_LINES = 20  # 출력 한도 초과 시 이보다 작으면 더 쪼개지 않음
 
@@ -115,6 +115,14 @@ class ConversionError(Exception):
 
 class OutputTooLongError(ConversionError):
     """응답이 max_tokens에 걸려 잘림 → 덩어리를 더 작게 나눠 재시도."""
+
+
+class ConversionCancelled(Exception):
+    """사용자가 중단을 요청함. partial 에는 끝까지 변환된 화만 담긴다."""
+
+    def __init__(self, partial: "ConversionResult"):
+        super().__init__("사용자가 변환을 중단했습니다.")
+        self.partial = partial
 
 
 @dataclass
@@ -501,6 +509,9 @@ def apply_result(
         if e.get("scene"):
             first.scene = e["scene"].strip()
             first.scene_uncertain = bool(e.get("scene_uncertain")) or first.scene == "[?]"
+        if n == 1 and first.scene == "[?]":
+            # 화 첫 장면의 미상 장소는 비워 둔다 (샘플 방식)
+            first.scene, first.scene_uncertain = "", False
         for nl in new_lines:
             nl.special = special
             if e.get("muffled") and nl.type in SPEAKER_TYPES:
@@ -566,7 +577,9 @@ def convert_script(
     cache_dir: Path,
     on_progress: ProgressCallback | None = None,
     threshold: float | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> ConversionResult:
+    """should_stop 이 True를 돌려주면 진행 중인 구간까지 끝낸 뒤(결과는 캐시에 저장) 중단한다."""
     threshold = config.SPEAKER_CONFIDENCE_THRESHOLD if threshold is None else threshold
     cache_dir.mkdir(parents=True, exist_ok=True)
     system = build_system_prompt()
@@ -582,6 +595,8 @@ def convert_script(
         episode = draft.episodes[ep_index]
         converted: list[ScriptLine] = []
         for k, chunk in enumerate(chunks):
+            if should_stop and should_stop():
+                raise ConversionCancelled(_finish(out, registry, usage, stats, threshold))
             label = f"{episode.title}" + (f" ({k + 1}/{len(chunks)})" if len(chunks) > 1 else "")
             if on_progress:
                 on_progress(done, total, label, usage)
@@ -595,9 +610,14 @@ def convert_script(
         if on_progress:
             on_progress(done, total, f"{episode.title} 완료", usage)
 
+    return _finish(out, registry, usage, stats, threshold)
+
+
+def _finish(out: Script, registry: CharacterRegistry, usage: Usage, stats: dict, threshold: float) -> ConversionResult:
     stats["renamed_lines"] = apply_renames(out, registry)
     stats.update(speaker_stats(out, threshold))
     stats["characters"] = len(registry.characters)
+    stats["episodes"] = len(out.episodes)
     return ConversionResult(script=out, usage=usage, stats=stats, registry=registry)
 
 

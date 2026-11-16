@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}대본 검증·수정 - {{ project.title }}{% endblock %}
+{% block main_class %}container-wide{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}">&larr; {{ project.title }}</a></p>
+
+<div class="page-head">
+  <h1>대본 검증·수정</h1>
+  <div class="btn-row">
+    <a class="btn" href="/projects/{{ project.id }}/script.xlsx">XLSX 다운로드</a>
+  </div>
+</div>
+
+{% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if converting %}<div class="alert alert-warn">AI 변환이 진행 중입니다. 변환이 끝날 때까지 저장할 수 없습니다.</div>{% endif %}
+
+<p class="hint">화 {{ summary.episodes }}개 · {{ "{:,}".format(summary.lines) }}행 ·
+  <span class="mark-yellow">검토 필요 <span id="total-review">{{ summary.review_needed }}</span>행</span>
+  · 노란색 = 화자 미상(?)/추정(이름?), 빨간 글씨 = 판별 모호/장소 불명확. 확인이 끝난 행은 [확인]을 누르세요.</p>
+
+<div class="editor-layout">
+  <aside class="episode-nav card">
+    <h2>화</h2>
+    <ul id="episode-list">
+      {% for ep in episodes %}
+      <li><button type="button" class="ep-link" data-index="{{ ep.index }}">
+        <span class="ep-title">{{ ep.title }}</span>
+        <span class="ep-meta"><span class="review-badge {% if ep.review == 0 %}zero{% endif %}" data-review="{{ ep.index }}">{{ ep.review }}</span>
+          {% if ep.edited %}<span class="edited-dot" title="직접 수정한 화">수정</span>{% endif %}</span>
+      </button></li>
+      {% endfor %}
+    </ul>
+  </aside>
+
+  <section class="editor-main card">
+    <div class="editor-toolbar">
+      <strong id="episode-title">화를 선택하세요</strong>
+      <label class="check"><input type="checkbox" id="filter-review"> 검토 필요만 보기</label>
+      <span id="dirty-indicator" class="dirty hidden">저장하지 않은 변경 있음</span>
+      <button class="btn btn-primary" id="save-btn" type="button" disabled {% if converting %}data-locked="1"{% endif %}>저장</button>
+    </div>
+    <div id="editor-status" class="hint"></div>
+    <div class="table-wrap editor-table-wrap">
+      <table class="table editor-table">
+        <thead><tr>
+          <th class="c-no">#</th><th class="c-type">종류</th><th class="c-char">배역</th><th class="c-scene">씬</th>
+          <th class="c-text">대사</th><th class="c-note">연출(메모)</th><th class="c-special">특수</th><th class="c-act"></th>
+        </tr></thead>
+        <tbody id="editor-body"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<div class="tools-grid">
+  <section class="card">
+    <h2>배역 일괄 변경</h2>
+    <form class="form" method="post" action="/projects/{{ project.id }}/script/rename"
+          onsubmit="return confirm('작품 전체에서 배역명을 바꿉니다. 진행할까요?');">
+      <div class="range-row">
+        <input name="old" list="character-list" placeholder="현재 배역명" required maxlength="100">
+        <span>→</span>
+        <input name="new" placeholder="새 배역명" required maxlength="100">
+        <button class="btn" type="submit">변경</button>
+      </div>
+      <p class="hint">저장하지 않은 화면 변경은 먼저 [저장]하세요.</p>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>수정한 XLSX 업로드</h2>
+    <form class="form" method="post" action="/projects/{{ project.id }}/script/upload" enctype="multipart/form-data">
+      <input type="file" name="file" accept=".xlsx" required>
+      <div class="actions"><button class="btn btn-primary" type="submit">업로드 (미리보기)</button></div>
+      <p class="hint">다운로드한 양식 그대로 수정해서 올려 주세요. 적용 전에 변경 내용을 먼저 보여줍니다.</p>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>버전</h2>
+    <form class="form" method="post" action="/projects/{{ project.id }}/script/versions">
+      <div class="range-row">
+        <input name="note" placeholder="메모 (예: 1화 검수 완료)" maxlength="200">
+        <button class="btn" type="submit">현재 상태를 버전으로 저장</button>
+      </div>
+    </form>
+    <ul class="version-list">
+      {% for v in versions %}
+      <li>
+        <span><strong>v{{ v.version }}</strong> {{ v.source_label }} · {{ v.created_at.strftime("%m-%d %H:%M") }}
+          · {{ v.lines }}행 · 검토 {{ v.review_needed }}<br><span class="muted">{{ v.note }}</span></span>
+        <form method="post" action="/projects/{{ project.id }}/script/versions/{{ v.id }}/restore"
+              onsubmit="return confirm('v{{ v.version }} 로 되돌립니다. 현재 상태는 자동 백업됩니다. 진행할까요?');">
+          <button class="btn btn-small" type="submit">되돌리기</button>
+        </form>
+      </li>
+      {% else %}<li class="muted">버전이 없습니다.</li>{% endfor %}
+    </ul>
+  </section>
+</div>
+
+<datalist id="character-list">{% for c in characters %}<option value="{{ c }}">{% endfor %}</datalist>
+
+<script id="editor-config" type="application/json">
+  {{ {"projectId": project.id, "lineTypes": line_types, "specials": specials, "locked": converting}|tojson }}
+</script>
+<script src="/static/js/script_editor.js"></script>
+{% endblock %}

@@ -161,7 +161,7 @@ def test_detail_shows_analysis(client):
     assert "원고 분석" in page
     assert "목차를 찾아 화를 나눴습니다" in page
     assert "1. 시작" in page and "2. 끝" in page
-    assert "/script-draft.xlsx" in page
+    assert "/script-draft.xlsx" not in page  # 규칙 기반 초안 다운로드는 제공하지 않음
 
 
 def test_detail_without_manuscript_has_no_download(client):
@@ -171,34 +171,14 @@ def test_detail_without_manuscript_has_no_download(client):
     assert "/script-draft.xlsx" not in page
 
 
-def test_download_script_draft(client):
-    import io
-    from urllib.parse import unquote
-    from openpyxl import load_workbook
-
-    res = _create(client, title="다운로드/작품", file=("원고.docx", _docx_with_episodes(), DOCX_MIME))
+def test_rule_draft_download_removed(client):
+    res = _create(client, title="초안", file=("원고.docx", _docx_with_episodes(), DOCX_MIME))
     pid = res.headers["location"].split("/")[2].split("?")[0]
-    dl = client.get(f"/projects/{pid}/script-draft.xlsx")
-    assert dl.status_code == 200
-    assert dl.headers["content-type"].startswith("application/vnd.openxmlformats")
-    disposition = unquote(dl.headers["content-disposition"])
-    assert "다운로드_작품 SCver1_" in disposition and "_초안.xlsx" in disposition  # 파일명 금지문자 치환
-    ws = load_workbook(io.BytesIO(dl.content)).worksheets[0]
-    values = [ws.cell(r, 4).value for r in range(1, ws.max_row + 1)]
-    assert "대사." in values and "(속) 속마음?" in values and "***" in values
-    assert [ws.cell(r, 2).value for r in (2,)] == ["1. 시작"]
-
-
-def test_download_without_manuscript(client):
-    res = _create(client, title="원고 없음")
-    pid = res.headers["location"].split("/")[2].split("?")[0]
-    dl = client.get(f"/projects/{pid}/script-draft.xlsx")
-    assert dl.status_code == 400
-    assert "원고 파일이 없습니다" in dl.text
+    assert client.get(f"/projects/{pid}/script-draft.xlsx").status_code == 404
 
 
 def test_download_not_found(client):
-    assert client.get("/projects/9999/script-draft.xlsx").status_code == 404
+    assert client.get("/projects/9999/script.xlsx").status_code == 404
 
 
 def _pid(res):

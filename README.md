@@ -6,6 +6,7 @@
 > - 지시서 001: 작품 관리 기본 골격 — 대시보드, 작품 등록, DOCX 업로드, 작품 상세 화면
 > - 지시서 002: 원고 분석(화 분할·통계) + 규칙 기반 **대본 초안 XLSX** 다운로드 (AI 미사용)
 > - 지시서 003: 작품 정보 수정 + **Claude API 대본 변환** (화자·장소·특수 장면 주석, 확신도 80% 기준)
+> - 지시서 004: **작업본 대본** 중심 흐름 — 변환 중단, 웹 검증·수정, XLSX 다운로드/재업로드, 버전 관리
 > - 캐릭터/TTS 설정은 다음 단계에서 구현합니다.
 
 ## 1. 요구 사항
@@ -87,10 +88,15 @@ audio-drama-platform/
 | `POST /projects` | 작품 등록 (원고 DOCX는 선택) |
 | `GET /projects/{id}` | 작품 상세 화면 |
 | `POST /projects/{id}/manuscript` | 원고 없이 등록한 작품에 원고 추가 |
-| `GET /projects/{id}/script-draft.xlsx` | 대본 초안 XLSX 다운로드 |
 | `POST /projects/{id}/edit` | 작품명/작품 설명 수정 |
 | `POST /projects/{id}/convert` | AI 대본 변환 시작 (화 범위 지정) |
-| `GET /projects/{id}/script-ai.xlsx` | AI 대본 XLSX 다운로드 (최근 완료 작업) |
+| `POST /projects/{id}/convert/cancel` | AI 변환 중단 (진행 중인 구간이 끝나면 멈춤) |
+| `GET /projects/{id}/script` | 대본 검증·수정 화면 |
+| `GET/PUT /api/projects/{id}/script/episodes/{n}` | 편집 화면용 화 단위 조회/저장 (JSON) |
+| `GET /projects/{id}/script.xlsx` | 작업본 대본 XLSX 다운로드 |
+| `POST /projects/{id}/script/upload` → `/upload/apply` | 수정한 XLSX 업로드 → 미리보기 → 적용 |
+| `POST /projects/{id}/script/rename` | 배역명 일괄 변경 |
+| `POST /projects/{id}/script/versions` · `/versions/{vid}/restore` | 버전 저장 · 되돌리기 |
 | `GET /health` | 서버 동작 확인 |
 
 ## 7. 업로드 규칙
@@ -108,12 +114,12 @@ audio-drama-platform/
 | `registered` | 등록됨 (원고 없음) |
 | `uploaded` | 원고 업로드 완료 |
 
-## 9. 대본 초안 XLSX (지시서 002)
+## 9. 대본 XLSX 서식 (지시서 002)
 
 - 규칙 문서: [`docs/script_guide.md`](docs/script_guide.md) — **0장 확정 결정사항이 가이드 원문보다 우선**합니다.
 - 템플릿 `app/resources/script_template.xlsx` 를 열어서 채우므로 테마 색·글꼴·열 너비가 샘플과 같습니다.
   (openpyxl로 새 파일을 만들면 다른 테마가 들어가 색이 달라지므로 템플릿을 꼭 사용)
-- 초안에서 자동 처리되는 것: 화 분할, 따옴표 정제, 해설/대사/속마음 분리, `***` 구분선, 메시지·상태창, 효과음(일부), 문서 서식, 색상·테두리·E 병합
+- 규칙 기반 초안은 다운로드하지 않고 AI 변환의 입력으로만 사용합니다. 초안에서 자동 처리되는 것: 화 분할, 따옴표 정제, 해설/대사/속마음 분리, `***` 구분선, 메시지·상태창, 효과음(일부), 문서 서식, 색상·테두리·E 병합
 - 초안에서 비워두는 것 (AI 변환 단계에서 채움): 대사 화자(`?` 노란색), 장소(`[?]` 빨간 글씨), 회상·상상·전화 판별
 - 해설 한 셀 최대 글자 수: `.env` 의 `NARRATION_MAX_CHARS` (기본 500)
 
@@ -134,7 +140,18 @@ audio-drama-platform/
   python -m tools.evaluate_conversion data/uploads/<작품ID>/conversion/job<작업ID>.json "docs/samples/<샘플대본>.xlsx"
   ```
 
-## 11. 문제 해결
+## 11. 작업본 대본 · 검증 · 재업로드 (지시서 004)
+
+- **작업본**: 작품마다 하나인 "현재 대본" (`data/uploads/{작품ID}/script/working.json`)
+  - AI 변환이 끝나면 화 단위로 작업본에 합쳐짐 (원고 순서 유지). 직접 수정한 화를 다시 변환하려면 "수정한 화 덮어쓰기" 체크 필요 (자동 백업)
+- **변환 중단**: [변환 중단] → 진행 중인 구간까지 끝내고 멈춤. 끝까지 변환된 화만 작업본에 반영, 다시 시작하면 이어서 진행
+- **검증·수정 화면** (`/projects/{id}/script`): 화 선택, 엑셀과 같은 색 표시, "검토 필요만 보기", 셀 수정, 종류/특수 장면 변경, [확인], 행 추가/삭제, `Ctrl+S` 저장
+  - 배역을 직접 고치면 화자 확인 완료로 처리
+- **XLSX 재업로드**: 다운로드한 양식 그대로 수정 → 업로드 → 변경 요약/예시 미리보기 → [적용]
+  - 배역 끝의 `?` 를 지우거나 노란 칸에 이름을 채우면 확인 완료로 인식, 빨간 글씨는 불확실 표시로 유지
+- **버전**: AI 반영·업로드·되돌리기 시 자동 기록 (덮어쓰기 직전 자동 백업 포함), 수동 [버전 저장], [되돌리기]
+
+## 12. 문제 해결
 
 - 오류가 나면 `logs/app.log` 를 먼저 확인하세요.
 - `Address already in use` → 이미 서버가 실행 중입니다. 기존 터미널을 종료하거나 `--port 8001` 로 실행하세요.

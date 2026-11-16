@@ -242,11 +242,11 @@ def test_convert_end_to_end(client, project_id, sync_jobs, monkeypatch):
     assert res.status_code == 303
 
     page = client.get(f"/projects/{project_id}").text
-    assert "완료" in page and "AI 대본 다운로드" in page
-    assert "확정 1" in page and "추정" in page
+    assert "완료" in page and "검증·수정하기" in page
+    assert "확정 1" in page and "추정 1" in page
     assert "AI 대본 완료" in client.get("/").text  # 작품 상태
 
-    dl = client.get(f"/projects/{project_id}/script-ai.xlsx")
+    dl = client.get(f"/projects/{project_id}/script.xlsx")
     assert dl.status_code == 200
     ws = load_workbook(io.BytesIO(dl.content)).worksheets[0]
     chars = [ws.cell(r, 2).value for r in range(1, ws.max_row + 1)]
@@ -259,7 +259,7 @@ def test_convert_failure_shown(client, project_id, sync_jobs, monkeypatch):
     client.post(f"/projects/{project_id}/convert", data={"episode_from": 1, "episode_to": 1})
     page = client.get(f"/projects/{project_id}").text
     assert "실패" in page and "API 키가 올바르지 않습니다." in page
-    assert client.get(f"/projects/{project_id}/script-ai.xlsx").status_code == 400
+    assert client.get(f"/projects/{project_id}/script.xlsx").status_code == 404  # 작업본 없음
 
 
 def test_interrupted_jobs_marked_failed(client, project_id):

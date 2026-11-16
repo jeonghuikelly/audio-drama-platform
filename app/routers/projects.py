@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
-from app.services import conversion_service, file_service, project_service, script_service
+from app.services import conversion_service, file_service, project_service, script_service, script_store
 from app.services.conversion_service import ConversionStartError
 from app.services.docx_parser import ManuscriptParseError
 from app.services.file_service import FileValidationError
@@ -112,10 +112,12 @@ def _render_detail(
     db: Session | None = None,
 ):
     analysis, analysis_error = _analyze_safely(project)
-    job = completed_job = None
+    job = None
+    versions = []
     if db is not None:
         job = conversion_service.latest_job(db, project.id)
-        completed_job = conversion_service.latest_completed_job(db, project.id)
+        versions = script_store.list_versions(db, project.id, limit=5)
+    working = script_store.load_working(project.id)
     return templates.TemplateResponse(
         request,
         "project_detail.html",
@@ -133,8 +135,10 @@ def _render_detail(
             "edit_open": edit_form is not None,
             "edit_form": edit_form or {"title": project.title, "description": project.description},
             "job": job,
-            "completed_job": completed_job,
-            "completed_summary": conversion_service.job_summary(completed_job),
+            "job_summary": conversion_service.job_summary(job),
+            "working": script_store.summary(working) if working else None,
+            "edited_titles": sorted(working.edited_episodes) if working else [],
+            "versions": versions,
             "backend_problem": config.claude_backend_problem(),
             "claude_backend": config.CLAUDE_BACKEND,
             "claude_model": config.CLAUDE_MODEL,
@@ -151,6 +155,7 @@ def start_conversion(
     request: Request,
     episode_from: int = Form(1),
     episode_to: int = Form(1),
+    confirm_overwrite: str = Form(""),
     db: Session = Depends(get_db),
 ):
     project = project_service.get_project(db, project_id)
@@ -159,7 +164,8 @@ def start_conversion(
             request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
         )
     try:
-        conversion_service.start_conversion(db, project, episode_from, episode_to)
+        conversion_service.start_conversion(db, project, episode_from, episode_to,
+                                            confirm_overwrite=confirm_overwrite == "1")
     except (ConversionStartError, ManuscriptParseError) as exc:
         logger.warning("AI 변환 시작 실패: project=%s: %s", project_id, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
@@ -170,25 +176,18 @@ def start_conversion(
     return RedirectResponse(url=f"/projects/{project_id}#ai-convert", status_code=303)
 
 
-@router.get("/projects/{project_id}/script-ai.xlsx")
-def download_ai_script(project_id: int, request: Request, db: Session = Depends(get_db)):
+@router.post("/projects/{project_id}/convert/cancel", response_class=HTMLResponse)
+def cancel_conversion(project_id: int, request: Request, db: Session = Depends(get_db)):
     project = project_service.get_project(db, project_id)
     if project is None:
         return templates.TemplateResponse(
             request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
         )
-    job = conversion_service.latest_completed_job(db, project_id)
-    if job is None:
-        return _render_detail(request, project, db=db, error="완료된 AI 변환 결과가 없습니다.", status_code=400)
     try:
-        data, filename = conversion_service.build_ai_xlsx(project, job)
-    except FileNotFoundError as exc:
+        conversion_service.request_cancel(db, project_id)
+    except ConversionStartError as exc:
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
-    except Exception:
-        logger.exception("AI 대본 XLSX 생성 중 오류: project=%s job=%s", project_id, job.id)
-        return _render_detail(request, project, db=db, error="AI 대본 XLSX를 만들지 못했습니다. (logs/app.log 참고)",
-                              status_code=500)
-    return _xlsx_response(data, filename, f"script_ai_{project_id}.xlsx")
+    return RedirectResponse(url=f"/projects/{project_id}#ai-convert", status_code=303)
 
 
 def _xlsx_response(data, filename: str, ascii_name: str) -> StreamingResponse:
@@ -229,26 +228,6 @@ def edit_project(
             status_code=500, edit_form=form,
         )
     return RedirectResponse(url=f"/projects/{project_id}?updated=1", status_code=303)
-
-
-@router.get("/projects/{project_id}/script-draft.xlsx")
-def download_script_draft(project_id: int, request: Request, db: Session = Depends(get_db)):
-    project = project_service.get_project(db, project_id)
-    if project is None:
-        return templates.TemplateResponse(
-            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
-        )
-    try:
-        data, filename = script_service.build_draft_xlsx(project)
-    except ManuscriptParseError as exc:
-        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
-    except Exception:
-        logger.exception("대본 초안 생성 중 오류: project=%s", project_id)
-        return _render_detail(
-            request, project, db=db,
-            error="대본 초안을 만들지 못했습니다. (logs/app.log 참고)", status_code=500,
-        )
-    return _xlsx_response(data, filename, f"script_draft_{project_id}.xlsx")
 
 
 @router.get("/projects/{project_id}", response_class=HTMLResponse)

@@ -96,56 +96,46 @@
       </table>
     </div>
 
-    <div class="draft-box">
-      <div>
-        <strong>대본 초안 XLSX (규칙 기반)</strong>
-        <p class="hint">대사/속마음/해설/구분선/메시지/상태창을 규칙으로 분류한 초안입니다.
-          화자는 <span class="mark-yellow">?</span>, 장소는 <span class="mark-red">[?]</span>로 표시되며 AI 변환 단계에서 채워집니다.</p>
-      </div>
-      <a class="btn btn-primary" href="/projects/{{ project.id }}/script-draft.xlsx">대본 초안 다운로드</a>
-    </div>
   {% endif %}
 </section>
 
 <section class="card" id="ai-convert">
   <h2>AI 대본 변환</h2>
-  <p class="hint">Claude가 초안의 화자·장소·특수 장면을 채웁니다. 원문은 바꾸지 않습니다.
+  <p class="hint">Claude가 원고의 화자·장소·특수 장면을 판단해 대본을 만듭니다. 원문은 바꾸지 않습니다.
     화자 확신도 {{ (speaker_threshold * 100)|int }}% 이상만 배역을 확정하고, 미만은 <span class="mark-yellow">이름?</span>으로 표시합니다.
     · 연동 {{ "Claude Code CLI (요금제 사용량)" if claude_backend == "cli" else "Anthropic API (토큰 과금)" }}
     · 모델 {{ claude_model }} / effort {{ claude_effort }}</p>
 
   {% if job %}
+    {% set js = job_summary %}
     <div class="job-box job-{{ job.status }}">
       <div class="job-head">
         <strong>최근 작업 #{{ job.id }}</strong>
         <span class="badge badge-job-{{ job.status }}">{{ job.status_label }}</span>
         <span class="muted">{{ job.episode_from }}~{{ job.episode_to }}화 · {{ job.created_at.strftime("%m-%d %H:%M") }}</span>
+        {% if job.can_cancel %}
+          <form method="post" action="/projects/{{ project.id }}/convert/cancel" class="inline-form"
+                onsubmit="return confirm('지금 진행 중인 구간이 끝나면 변환을 멈춥니다. (그 구간 결과는 저장됩니다) 중단할까요?');">
+            <button class="btn btn-small btn-danger" type="submit">변환 중단</button>
+          </form>
+        {% endif %}
       </div>
       {% if job.is_active %}
         <div class="progress"><div class="progress-bar" style="width: {{ job.progress_percent }}%"></div></div>
         <p class="hint">{{ job.done_chunks }}/{{ job.total_chunks or "?" }} 구간 · {{ job.current_label or "준비 중" }}
           · 화면이 5초마다 자동으로 새로고침됩니다.</p>
         <meta http-equiv="refresh" content="5">
+      {% elif job.current_label and job.status == "cancelled" %}
+        <p class="hint">{{ job.current_label }} · 다시 변환을 시작하면 완료된 구간은 건너뛰고 이어서 진행합니다.</p>
       {% endif %}
       {% if job.error %}<div class="alert alert-error">{{ job.error }}</div>{% endif %}
+      {% if js.speaker_lines %}
+      <p class="hint">이번 작업: 화 {{ js.episodes or "-" }}개 · 화자 {{ js.speaker_lines }}행 중 확정 {{ js.speaker_confirmed }}
+        · 추정 {{ js.speaker_guessed }} · 미상 {{ js.speaker_unknown }}</p>
+      {% endif %}
       <p class="hint">토큰: 입력 {{ "{:,}".format(job.input_tokens) }} · 출력 {{ "{:,}".format(job.output_tokens) }}
         · 캐시 쓰기 {{ "{:,}".format(job.cache_write_tokens) }} · 캐시 읽기 {{ "{:,}".format(job.cache_read_tokens) }}
-        · 예상 비용 약 ${{ "%.3f"|format(job.cost_usd) }}</p>
-    </div>
-  {% endif %}
-
-  {% if completed_job %}
-    {% set s = completed_summary %}
-    <div class="draft-box">
-      <div>
-        <strong>AI 대본 XLSX (작업 #{{ completed_job.id }}, {{ completed_job.episode_from }}~{{ completed_job.episode_to }}화)</strong>
-        {% if s.speaker_lines %}
-        <p class="hint">화자 {{ s.speaker_lines }}행 중 확정 {{ s.speaker_confirmed }} ·
-          추정(<span class="mark-yellow">이름?</span>) {{ s.speaker_guessed }} · 미상(<span class="mark-yellow">?</span>) {{ s.speaker_unknown }}
-          · 배역 {{ s.characters }}명</p>
-        {% endif %}
-      </div>
-      <a class="btn btn-primary" href="/projects/{{ project.id }}/script-ai.xlsx">AI 대본 다운로드</a>
+        · {{ "API 환산" if claude_backend == "cli" else "예상" }} 비용 약 ${{ "%.3f"|format(job.cost_usd) }}</p>
     </div>
   {% endif %}
 
@@ -165,10 +155,38 @@
         </select>
         <button class="btn btn-primary" type="submit">AI 대본 변환 시작</button>
       </div>
-      <p class="hint">처음에는 1화만 변환해 결과와 비용을 확인해 보세요. 이미 변환한 구간은 다시 호출하지 않습니다(캐시).</p>
+      {% if edited_titles %}
+        <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
+          수정한 화 덮어쓰기 — 직접 수정한 화({{ edited_titles|join(", ") }})가 범위에 있으면 AI 결과로 바뀝니다. (이전 내용은 자동 백업)</label>
+      {% endif %}
+      <p class="hint">처음에는 1화만 변환해 결과와 사용량을 확인해 보세요. 이미 변환한 구간은 다시 호출하지 않습니다(캐시).</p>
     </form>
   {% elif not analysis %}
     <p class="muted">원고를 업로드하면 변환할 수 있습니다.</p>
+  {% endif %}
+</section>
+
+<section class="card" id="working-script">
+  <h2>대본 (작업본)</h2>
+  {% if working %}
+    <div class="draft-box">
+      <div>
+        <strong>화 {{ working.episodes }}개 · {{ "{:,}".format(working.lines) }}행 · 배역 {{ working.characters }}명</strong>
+        <p class="hint">
+          {% if working.review_needed %}<span class="mark-yellow">검토 필요 {{ working.review_needed }}행</span>
+          {% else %}검토 필요 행 없음{% endif %}
+          · 직접 수정한 화 {{ working.edited_episodes }}개 · 마지막 변경 {{ working.updated_at|replace("T", " ") }}</p>
+      </div>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="/projects/{{ project.id }}/script">검증·수정하기</a>
+        <a class="btn" href="/projects/{{ project.id }}/script.xlsx">XLSX 다운로드</a>
+      </div>
+    </div>
+    {% if versions %}
+      <p class="hint">최근 버전: {% for v in versions %}v{{ v.version }} {{ v.source_label }}({{ v.created_at.strftime("%m-%d %H:%M") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+  {% else %}
+    <p class="muted">AI 대본 변환을 실행하면 이곳에 작업본 대본이 만들어집니다. 화면에서 검증·수정하고 XLSX로 내려받거나, 수정한 XLSX를 다시 올릴 수 있습니다.</p>
   {% endif %}
 </section>
 

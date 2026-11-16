@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 from app import config
 from app.database import SessionLocal
 from app.models.conversion import (
+    JOB_CANCELLED,
+    JOB_CANCELLING,
     JOB_COMPLETED,
     JOB_FAILED,
     JOB_QUEUED,
@@ -23,10 +25,10 @@ from app.models.project import (
     STATUS_CONVERT_FAILED,
     STATUS_CONVERTED,
     STATUS_CONVERTING,
+    STATUS_UPLOADED,
     Project,
 )
-from app.models.script import Script
-from app.services import ai_converter, draft_builder, file_service, script_service, xlsx_writer
+from app.services import ai_converter, draft_builder, file_service, script_service, script_store, xlsx_writer
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +57,9 @@ def latest_completed_job(db: Session, project_id: int) -> ConversionJob | None:
     ).first()
 
 
-def start_conversion(db: Session, project: Project, episode_from: int, episode_to: int) -> ConversionJob:
+def start_conversion(
+    db: Session, project: Project, episode_from: int, episode_to: int, confirm_overwrite: bool = False
+) -> ConversionJob:
     problem = config.claude_backend_problem()
     if problem:
         raise ConversionStartError(problem)
@@ -66,6 +70,13 @@ def start_conversion(db: Session, project: Project, episode_from: int, episode_t
     active = latest_job(db, project.id)
     if active is not None and active.is_active:
         raise ConversionStartError("이미 변환이 진행 중입니다.")
+    titles = [e.title for e in manuscript.episodes[episode_from - 1:episode_to]]
+    edited = script_store.edited_overlap(project.id, titles)
+    if edited and not confirm_overwrite:
+        raise ConversionStartError(
+            f"직접 수정한 화가 변환 범위에 있습니다: {', '.join(edited)}. "
+            "덮어쓰려면 '수정한 화 덮어쓰기'에 체크해 주세요. (이전 내용은 자동 백업됩니다)"
+        )
 
     job = ConversionJob(
         project_id=project.id,
@@ -111,31 +122,42 @@ def run_job(job_id: int) -> None:
             _store_usage(job, usage)
             db.commit()
 
-        result = ai_converter.convert_script(
-            draft, indexes, cache_dir=conversion_dir(project.id) / "cache", on_progress=on_progress
-        )
+        def should_stop() -> bool:
+            # 다른 요청(중단 버튼)이 바꾼 상태를 DB에서 다시 읽는다
+            db.refresh(job)
+            return job.status == JOB_CANCELLING
 
-        out_dir = conversion_dir(project.id)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"job{job.id}.json"
-        payload = {
-            "script": result.script.to_dict(),
-            "characters": result.registry.characters,
-            "renames": result.registry.renames,
-            "stats": result.stats,
-        }
-        (out_dir / filename).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        order_titles = [e.title for e in draft.episodes]
+        try:
+            result = ai_converter.convert_script(
+                draft, indexes, cache_dir=conversion_dir(project.id) / "cache",
+                on_progress=on_progress, should_stop=should_stop,
+            )
+            cancelled = False
+        except ai_converter.ConversionCancelled as stop:
+            result = stop.partial
+            cancelled = True
 
+        _save_result_file(project.id, job, result)
+        if result.script.episodes:
+            script_store.merge_ai_result(
+                db, project.id, result.script, order_titles, result.registry.characters,
+                note=f"AI 변환 작업 #{job.id} ({', '.join(e.title for e in result.script.episodes)})"
+                     + (" — 중단 전까지" if cancelled else ""),
+            )
         _store_usage(job, result.usage)
-        job.done_chunks = job.total_chunks
-        job.current_label = "완료"
-        job.result_filename = filename
         job.summary = json.dumps(result.stats, ensure_ascii=False)
-        job.status = JOB_COMPLETED
         job.finished_at = datetime.now()
-        project.status = STATUS_CONVERTED
+        if cancelled:
+            job.status = JOB_CANCELLED
+            job.current_label = f"중단됨 ({len(result.script.episodes)}개 화 반영)"
+        else:
+            job.status = JOB_COMPLETED
+            job.done_chunks = job.total_chunks
+            job.current_label = "완료"
+        project.status = STATUS_CONVERTED if script_store.load_working(project.id) else STATUS_UPLOADED
         db.commit()
-        logger.info("AI 변환 완료: project=%s job=%s 비용≈$%.3f 통계=%s",
+        logger.info("AI 변환 %s: project=%s job=%s 비용≈$%.3f 통계=%s", "중단" if cancelled else "완료",
                     project.id, job.id, job.cost_usd, result.stats)
     except Exception as exc:
         db.rollback()
@@ -144,6 +166,33 @@ def run_job(job_id: int) -> None:
         _mark_failed(db, job_id, message)
     finally:
         db.close()
+
+
+def _save_result_file(project_id: int, job: ConversionJob, result: ai_converter.ConversionResult) -> None:
+    """AI 원본 결과 보관 (정확도 측정 도구 등에서 사용)."""
+    out_dir = conversion_dir(project_id)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"job{job.id}.json"
+    payload = {
+        "script": result.script.to_dict(),
+        "characters": result.registry.characters,
+        "renames": result.registry.renames,
+        "stats": result.stats,
+    }
+    (out_dir / filename).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    job.result_filename = filename
+
+
+def request_cancel(db: Session, project_id: int) -> ConversionJob:
+    """중단 요청: 진행 중인 구간이 끝나면 멈춘다. (그 구간 결과는 저장됨)"""
+    job = latest_job(db, project_id)
+    if job is None or not job.can_cancel:
+        raise ConversionStartError("중단할 변환 작업이 없습니다.")
+    job.status = JOB_CANCELLING
+    job.current_label = f"{job.current_label} — 중단 요청됨 (현재 구간이 끝나면 멈춥니다)"[:200]
+    db.commit()
+    logger.info("AI 변환 중단 요청: project=%s job=%s", project_id, job.id)
+    return job
 
 
 def _store_usage(job: ConversionJob, usage: ai_converter.Usage) -> None:
@@ -163,7 +212,7 @@ def _mark_failed(db: Session, job_id: int, message: str) -> None:
     job.finished_at = datetime.now()
     project = db.get(Project, job.project_id)
     if project is not None:
-        project.status = STATUS_CONVERT_FAILED
+        project.status = STATUS_CONVERTED if script_store.load_working(project.id) else STATUS_CONVERT_FAILED
     db.commit()
 
 
@@ -171,7 +220,8 @@ def mark_interrupted_jobs() -> None:
     """서버 시작 시: 이전 실행에서 끝나지 못한 작업을 실패로 표시. (다시 실행하면 캐시로 이어서 진행)"""
     db = SessionLocal()
     try:
-        jobs = db.scalars(select(ConversionJob).where(ConversionJob.status.in_([JOB_QUEUED, JOB_RUNNING]))).all()
+        jobs = db.scalars(select(ConversionJob).where(
+            ConversionJob.status.in_([JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING]))).all()
         for job in jobs:
             logger.warning("중단된 변환 작업 정리: job=%s", job.id)
             _mark_failed(db, job.id, "서버가 재시작되어 변환이 중단되었습니다. 다시 실행하면 완료된 구간은 건너뛰고 이어서 진행합니다.")
@@ -179,21 +229,45 @@ def mark_interrupted_jobs() -> None:
         db.close()
 
 
-def load_result(project: Project, job: ConversionJob) -> dict:
-    path = conversion_dir(project.id) / (job.result_filename or "")
-    if not job.result_filename or not path.exists():
-        raise FileNotFoundError("변환 결과 파일이 없습니다.")
-    return json.loads(path.read_text(encoding="utf-8"))
+def migrate_legacy_results() -> None:
+    """지시서 004 이전에 완료된 변환 결과(작업본 없음)를 작업본으로 옮긴다. (서버 시작 시 1회)"""
+    db = SessionLocal()
+    try:
+        for project in db.scalars(select(Project)).all():
+            if script_store.load_working(project.id) is not None:
+                continue
+            job = latest_completed_job(db, project.id)
+            if job is None or not job.result_filename:
+                continue
+            path = conversion_dir(project.id) / job.result_filename
+            if not path.exists():
+                continue
+            from app.models.script import Script
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            script = Script.from_dict(payload["script"])
+            try:
+                order = [e.title for e in script_service.analyze(project).episodes]
+            except Exception:
+                order = [e.title for e in script.episodes]
+            script_store.merge_ai_result(db, project.id, script, order, payload.get("characters", {}),
+                                         note=f"AI 변환 작업 #{job.id} 결과 (이전 버전에서 이관)")
+            logger.info("이전 변환 결과를 작업본으로 이관: project=%s job=%s", project.id, job.id)
+    except Exception:
+        logger.exception("이전 변환 결과 이관 중 오류")
+    finally:
+        db.close()
 
 
-def build_ai_xlsx(project: Project, job: ConversionJob) -> tuple[BytesIO, str]:
-    payload = load_result(project, job)
-    script = Script.from_dict(payload["script"])
+def build_working_xlsx(project: Project) -> tuple[BytesIO, str]:
+    """현재 작업본을 템플릿 서식의 XLSX로."""
+    ws = script_store.load_working(project.id)
+    if ws is None:
+        raise FileNotFoundError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
+    script = ws.script
     script.title = project.title
     data = xlsx_writer.write_script(script)
     title = _UNSAFE_FILENAME.sub("_", project.title).strip() or f"작품{project.id}"
-    finished = job.finished_at or datetime.now()
-    return data, f"{title} SCver1_{finished:%y%m%d}_AI.xlsx"
+    return data, f"{title} SCver1_{datetime.now():%y%m%d}.xlsx"
 
 
 def job_summary(job: ConversionJob | None) -> dict:

@@ -10,12 +10,16 @@ JOB_QUEUED = "queued"
 JOB_RUNNING = "running"
 JOB_COMPLETED = "completed"
 JOB_FAILED = "failed"
+JOB_CANCELLING = "cancelling"  # 중단 요청됨 → 진행 중인 구간이 끝나면 중단
+JOB_CANCELLED = "cancelled"
 
 JOB_STATUS_LABELS = {
     JOB_QUEUED: "대기 중",
     JOB_RUNNING: "변환 중",
     JOB_COMPLETED: "완료",
     JOB_FAILED: "실패",
+    JOB_CANCELLING: "중단 요청됨",
+    JOB_CANCELLED: "중단됨",
 }
 
 
@@ -60,4 +64,8 @@ class ConversionJob(Base):
 
     @property
     def is_active(self) -> bool:
+        return self.status in (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
+
+    @property
+    def can_cancel(self) -> bool:
         return self.status in (JOB_QUEUED, JOB_RUNNING)
