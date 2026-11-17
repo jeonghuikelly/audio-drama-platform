@@ -70,6 +70,10 @@ def start_conversion(
     active = latest_job(db, project.id)
     if active is not None and active.is_active:
         raise ConversionStartError("이미 변환이 진행 중입니다.")
+    from app.services import bible_service  # 순환 import 방지
+    bible_job = bible_service.latest_job(db, project.id)
+    if bible_job is not None and bible_job.is_active:
+        raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 변환해 주세요.")
     titles = [e.title for e in manuscript.episodes[episode_from - 1:episode_to]]
     edited = script_store.edited_overlap(project.id, titles)
     if edited and not confirm_overwrite:

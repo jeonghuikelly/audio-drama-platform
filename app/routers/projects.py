@@ -118,6 +118,8 @@ def _render_detail(
         job = conversion_service.latest_job(db, project.id)
         versions = script_store.list_versions(db, project.id, limit=5)
     working = script_store.load_working(project.id)
+    from app.services import bible_service  # 순환 import 방지
+    bible_job = bible_service.latest_job(db, project.id) if db is not None else None
     return templates.TemplateResponse(
         request,
         "project_detail.html",
@@ -139,6 +141,9 @@ def _render_detail(
             "working": script_store.summary(working) if working else None,
             "edited_titles": sorted(working.edited_episodes) if working else [],
             "versions": versions,
+            "bible": bible_service.bible_summary(bible_service.load_bible(project.id)),
+            "bible_job": bible_job,
+            "bible_job_summary": bible_service.job_summary(bible_job),
             "backend_problem": config.claude_backend_problem(),
             "claude_backend": config.CLAUDE_BACKEND,
             "claude_model": config.CLAUDE_MODEL,

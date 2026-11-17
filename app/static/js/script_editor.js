@@ -196,7 +196,18 @@
   }
 
   // ---------------------------------------------------------------- 불러오기 / 저장
-  function load(index) {
+  function scrollToLine(line) {
+    if (!line) return;
+    if (filterEl.checked) { filterEl.checked = false; applyFilter(); }
+    var row = body.querySelector('tr[data-i="' + (line - 1) + '"]');
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.classList.add("flash");
+    setTimeout(function () { row.classList.remove("flash"); }, 2000);
+  }
+
+  function load(index, line) {
+    if (index === state.index && !state.dirty) { scrollToLine(line); return; }
     if (state.dirty && !confirm("저장하지 않은 변경이 있습니다. 버리고 다른 화로 이동할까요?")) return;
     statusEl.textContent = "불러오는 중…";
     fetch("/api/projects/" + cfg.projectId + "/script/episodes/" + index)
@@ -212,6 +223,7 @@
           b.classList.toggle("active", Number(b.dataset.index) === index);
         });
         render();
+        scrollToLine(line);
         try { localStorage.setItem("ads-ep-" + cfg.projectId, String(index)); } catch (e) { /* 무시 */ }
       })
       .catch(function (e) { statusEl.textContent = e.message; });
@@ -247,6 +259,11 @@
   // ---------------------------------------------------------------- 이벤트
   document.querySelectorAll(".ep-link").forEach(function (b) {
     b.addEventListener("click", function () { load(Number(b.dataset.index)); });
+  });
+  document.querySelectorAll(".review-row").forEach(function (tr) {
+    function go() { load(Number(tr.dataset.ep), Number(tr.dataset.line)); }
+    tr.addEventListener("click", go);
+    tr.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
   });
   filterEl.addEventListener("change", applyFilter);
   saveBtn.addEventListener("click", save);

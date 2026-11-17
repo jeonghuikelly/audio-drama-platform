@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}인물표·장소표 - {{ project.title }}{% endblock %}
+{% block main_class %}container-wide{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}">&larr; {{ project.title }}</a></p>
+
+<div class="page-head">
+  <h1>인물표 · 장소표 · 줄거리/관계도</h1>
+  <div class="btn-row">
+    <span id="dirty-indicator" class="dirty hidden">저장하지 않은 변경 있음</span>
+    <button class="btn btn-primary" id="save-btn" type="button" disabled>저장</button>
+    <a class="btn" href="/projects/{{ project.id }}/bible.xlsx">XLSX 다운로드</a>
+  </div>
+</div>
+
+{% if locked %}<div class="alert alert-warn">생성이 진행 중입니다. 끝날 때까지 저장할 수 없습니다.</div>{% endif %}
+<p class="hint">인물 {{ summary.characters }}명 · 장소 {{ summary.places }}곳 · 관계 {{ summary.relations }}개 · 대상 화 {{ summary.episodes }}개
+  · 인용 칸은 빈 줄로 항목을 구분합니다. "타 캐릭터가 묘사하는" 칸은 <code>말한 배역: 인용</code> 형식입니다.
+  · <span id="status" class="muted"></span></p>
+
+<div class="tabs" role="tablist">
+  <button type="button" class="tab active" data-tab="characters">인물표</button>
+  <button type="button" class="tab" data-tab="places">장소표</button>
+  <button type="button" class="tab" data-tab="plot">줄거리 · 관계도</button>
+</div>
+
+<section class="card tab-panel" id="tab-characters">
+  <label for="note">설정 메모 (시간 흐름, 모순·확인 필요 사항)</label>
+  <textarea id="note" class="wide-text" rows="3"></textarea>
+  <div class="table-wrap bible-table-wrap">
+    <table class="table bible-table">
+      <thead><tr><th>구역</th><th>분류</th><th>이름</th><th>설명</th><th>해설 직접 묘사 &amp; 성격이 드러나는 행동</th>
+        <th>타 캐릭터가 묘사하는</th><th>외모</th><th>비고</th><th></th></tr></thead>
+      <tbody id="characters-body"></tbody>
+    </table>
+  </div>
+  <button type="button" class="btn btn-small" id="add-character">+ 인물 추가</button>
+  <p class="hint">구역: 비우면 본편, 외전은 "외전 1"처럼 적습니다. 분류가 같은 인물은 XLSX에서 분류 칸이 합쳐집니다.</p>
+</section>
+
+<section class="card tab-panel hidden" id="tab-places">
+  <div class="table-wrap bible-table-wrap">
+    <table class="table bible-table">
+      <thead><tr><th>구역</th><th>지역</th><th>구역·건물</th><th>장소명</th><th>다른 표기</th><th>원문 묘사</th><th></th></tr></thead>
+      <tbody id="places-body"></tbody>
+    </table>
+  </div>
+  <button type="button" class="btn btn-small" id="add-place">+ 장소 추가</button>
+</section>
+
+<section class="card tab-panel hidden" id="tab-plot">
+  <label for="overall">전체 줄거리</label>
+  <textarea id="overall" class="wide-text" rows="6"></textarea>
+  <h2>화별 줄거리</h2>
+  <div id="episodes-box"></div>
+  <h2>인물 관계도</h2>
+  <div class="table-wrap">
+    <table class="table bible-table">
+      <thead><tr><th>인물 A</th><th>인물 B</th><th>관계</th><th>드러난 화 (쉼표로 구분)</th><th></th></tr></thead>
+      <tbody id="relations-body"></tbody>
+    </table>
+  </div>
+  <button type="button" class="btn btn-small" id="add-relation">+ 관계 추가</button>
+</section>
+
+{% if backups %}
+<p class="hint">자동 백업 (다시 생성 직전): {{ backups|join(", ") }} — <code>data/uploads/{{ project.id }}/bible/backups/</code></p>
+{% endif %}
+
+<script id="bible-config" type="application/json">{{ {"projectId": project.id, "locked": locked}|tojson }}</script>
+<script src="/static/js/bible.js"></script>
+{% endblock %}

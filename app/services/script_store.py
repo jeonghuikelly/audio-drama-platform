@@ -82,6 +82,67 @@ def episode_list(ws: WorkingScript) -> list[dict]:
     ]
 
 
+def review_reasons(line: ScriptLine) -> list[str]:
+    reasons = []
+    if line.type in SPEAKER_TYPES and not line.character:
+        reasons.append("화자 미상")
+    elif line.speaker_uncertain:
+        reasons.append("화자 추정")
+    if line.scene_uncertain:
+        reasons.append("장소 불명확")
+    if line.text_uncertain:
+        reasons.append("판별 모호")
+    return reasons
+
+
+def review_items(ws: WorkingScript, limit: int = 500) -> list[dict]:
+    """작품 전체의 검토 필요 행 목록 (화를 넘나드는 검토용)."""
+    items = []
+    for ei, ep in enumerate(ws.script.episodes):
+        for li, line in enumerate(ep.lines):
+            if not needs_review(line):
+                continue
+            items.append({
+                "episode_index": ei, "episode": ep.title, "line": li + 1,
+                "character": line.display_character(), "text": line.display_text()[:80].replace("\n", " "),
+                "reasons": review_reasons(line), "note": line.note[:80],
+            })
+            if len(items) >= limit:
+                return items
+    return items
+
+
+def character_stats(ws: WorkingScript) -> list[dict]:
+    """배역별 대사 수, 등장 화, 확인 필요 수, 비슷한 이름."""
+    stats: dict[str, dict] = {}
+    for ep in ws.script.episodes:
+        for line in ep.lines:
+            if line.type not in SPEAKER_TYPES or not line.character:
+                continue
+            s = stats.setdefault(line.character, {"name": line.character, "lines": 0, "uncertain": 0, "episodes": []})
+            s["lines"] += 1
+            s["uncertain"] += int(line.speaker_uncertain)
+            if ep.title not in s["episodes"]:
+                s["episodes"].append(ep.title)
+    names = list(stats)
+    for s in stats.values():
+        s["similar"] = [n for n in names if n != s["name"] and _similar(s["name"], n)]
+        s["description"] = (ws.characters.get(s["name"]) or {}).get("description", "")
+    return sorted(stats.values(), key=lambda s: -s["lines"])
+
+
+def _similar(a: str, b: str) -> bool:
+    """같은 사람일 수 있는 배역명: 한쪽이 다른 쪽을 포함, "김 씨"↔"김상식" 처럼 같은 성 + 호칭, 이름 부분 같음."""
+    a2, b2 = a.replace(" ", ""), b.replace(" ", "")
+    if len(a2) >= 2 and len(b2) >= 2 and (a2 in b2 or b2 in a2):
+        return True
+    titles = ("씨", "님", "군", "양")
+    for x, y in ((a2, b2), (b2, a2)):
+        if len(x) == 2 and x[1] in titles and len(y) == 3 and y[0] == x[0]:
+            return True
+    return len(a2) == 3 and len(b2) == 3 and a2[1:] == b2[1:]
+
+
 # ---------------------------------------------------------------- 파일 입출력
 
 

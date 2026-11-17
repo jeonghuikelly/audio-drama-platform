@@ -190,6 +190,72 @@
   {% endif %}
 </section>
 
+<section class="card" id="bible">
+  <h2>인물표 · 장소표 · 줄거리/관계도</h2>
+  <p class="hint">작업본 대본의 화를 기준으로 Claude가 화별 정보를 모은 뒤 작품 전체로 정리합니다.
+    대사가 있는 배역만 인물표에 넣고, 원문 인용은 원고에 실제로 있는 문장만 남깁니다.</p>
+
+  {% if bible_job %}
+    {% set bs = bible_job_summary %}
+    <div class="job-box">
+      <div class="job-head">
+        <strong>최근 생성 #{{ bible_job.id }}</strong>
+        <span class="badge badge-job-{{ bible_job.status }}">{{ bible_job.status_label }}</span>
+        <span class="muted">{{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
+        {% if bible_job.can_cancel %}
+          <form method="post" action="/projects/{{ project.id }}/bible/cancel" class="inline-form"
+                onsubmit="return confirm('지금 진행 중인 단계가 끝나면 멈춥니다. 중단할까요?');">
+            <button class="btn btn-small btn-danger" type="submit">생성 중단</button>
+          </form>
+        {% endif %}
+      </div>
+      {% if bible_job.is_active %}
+        <div class="progress"><div class="progress-bar" style="width: {{ bible_job.progress_percent }}%"></div></div>
+        <p class="hint">{{ bible_job.done_steps }}/{{ bible_job.total_steps or "?" }} 단계 · {{ bible_job.current_label or "준비 중" }}
+          · 화면이 5초마다 자동으로 새로고침됩니다.</p>
+        {% if not (job and job.is_active) %}<meta http-equiv="refresh" content="5">{% endif %}
+      {% elif bible_job.status == "cancelled" %}
+        <p class="hint">{{ bible_job.current_label }}</p>
+      {% endif %}
+      {% if bible_job.error %}<div class="alert alert-error">{{ bible_job.error }}</div>{% endif %}
+      {% if bs.quotes_kept is defined or bs.quotes_dropped is defined %}
+        <p class="hint">원문 인용: 확인됨 {{ bs.quotes_kept or 0 }} · 원고에 없어 제외 {{ bs.quotes_dropped or 0 }}
+          {% if bs.characters_skipped %}· 대사 없는/배역명 불일치 인물 제외 {{ bs.characters_skipped }}{% endif %}</p>
+      {% endif %}
+      <p class="hint">토큰: 입력 {{ "{:,}".format(bible_job.input_tokens) }} · 출력 {{ "{:,}".format(bible_job.output_tokens) }}
+        · {{ "API 환산" if claude_backend == "cli" else "예상" }} 비용 약 ${{ "%.3f"|format(bible_job.cost_usd) }}</p>
+    </div>
+  {% endif %}
+
+  {% if bible %}
+    <div class="draft-box">
+      <div>
+        <strong>인물 {{ bible.characters }}명 ({{ bible.groups }}개 분류) · 장소 {{ bible.places }}곳 · 관계 {{ bible.relations }}개</strong>
+        <p class="hint">대상 화 {{ bible.episodes }}개 · 마지막 변경 {{ bible.updated_at|replace("T", " ") }}</p>
+      </div>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="/projects/{{ project.id }}/bible">보기·수정하기</a>
+        <a class="btn" href="/projects/{{ project.id }}/bible.xlsx">XLSX 다운로드</a>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if backend_problem %}
+    <div class="alert alert-warn">{{ backend_problem }}</div>
+  {% elif not working %}
+    <p class="muted">먼저 AI 대본 변환으로 작업본 대본을 만들어 주세요.</p>
+  {% elif not (bible_job and bible_job.is_active) and not (job and job.is_active) %}
+    <form class="form convert-form" method="post" action="/projects/{{ project.id }}/bible/generate"
+          onsubmit="return confirm('{{ "Claude 요금제 사용량이 차감됩니다." if claude_backend == "cli" else "Claude API 비용이 발생합니다." }} 작업본의 화 {{ working.episodes }}개로 생성할까요?');">
+      {% if bible %}
+        <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
+          다시 생성 (현재 내용은 백업, 이미 처리한 화는 다시 호출하지 않음)</label>
+      {% endif %}
+      <div class="actions-left"><button class="btn btn-primary" type="submit">인물표·장소표 {{ "다시 " if bible }}생성</button></div>
+    </form>
+  {% endif %}
+</section>
+
 <section class="card placeholder">
   <h2>캐릭터 및 TTS 설정 <span class="soon">준비 중</span></h2>
   <p>대본에서 추출한 등장인물별로 TTS 목소리를 지정하는 기능이 이곳에 추가될 예정입니다.</p>

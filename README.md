@@ -7,6 +7,7 @@
 > - 지시서 002: 원고 분석(화 분할·통계) + 규칙 기반 **대본 초안 XLSX** 다운로드 (AI 미사용)
 > - 지시서 003: 작품 정보 수정 + **Claude API 대본 변환** (화자·장소·특수 장면 주석, 확신도 80% 기준)
 > - 지시서 004: **작업본 대본** 중심 흐름 — 변환 중단, 웹 검증·수정, XLSX 다운로드/재업로드, 버전 관리
+> - 지시서 005: **인물표·장소표·줄거리/관계도** 생성·편집·XLSX, 전체 검토 목록, 배역 목록
 > - 캐릭터/TTS 설정은 다음 단계에서 구현합니다.
 
 > 📘 개발·운영 전체 지침: [`docs/GUIDE.md`](docs/GUIDE.md)
@@ -98,6 +99,10 @@ audio-drama-platform/
 | `GET /projects/{id}/script.xlsx` | 작업본 대본 XLSX 다운로드 |
 | `POST /projects/{id}/script/upload` → `/upload/apply` | 수정한 XLSX 업로드 → 미리보기 → 적용 |
 | `POST /projects/{id}/script/rename` | 배역명 일괄 변경 |
+| `GET /projects/{id}/script/characters` | 배역 목록 (비슷한 이름 표시, 이름 변경) |
+| `POST /projects/{id}/bible/generate` · `/bible/cancel` | 인물표·장소표 생성 · 중단 |
+| `GET /projects/{id}/bible` · `GET/PUT /api/projects/{id}/bible` | 인물표 보기·수정 화면 · 조회/저장 API |
+| `GET /projects/{id}/bible.xlsx` | 인물표·장소표·줄거리/관계도 XLSX 다운로드 |
 | `POST /projects/{id}/script/versions` · `/versions/{vid}/restore` | 버전 저장 · 되돌리기 |
 | `GET /health` | 서버 동작 확인 |
 

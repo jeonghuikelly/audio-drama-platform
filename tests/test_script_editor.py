@@ -267,7 +267,7 @@ def test_cancel_keeps_finished_chunk(client, sync_jobs, monkeypatch):
                       files={"manuscript": ("원고.docx", _docx(), DOCX_MIME)}, follow_redirects=False)
     pid = int(res.headers["location"].split("/")[2].split("?")[0])
 
-    def first_call_then_cancel(system, user):
+    def first_call_then_cancel(system, user, schema=None):
         # 1화 변환 중에 사용자가 [변환 중단]을 누른 상황
         db = SessionLocal()
         conversion_service.request_cancel(db, pid)

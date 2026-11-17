@@ -135,7 +135,7 @@ class FakeModel:
         self.responses = list(responses)
         self.calls: list[str] = []
 
-    def __call__(self, system, user):
+    def __call__(self, system, user, schema=None):
         self.calls.append(user)
         r = self.responses.pop(0)
         if isinstance(r, Exception):
@@ -442,3 +442,17 @@ def test_backend_problem(monkeypatch):
     assert "찾을 수 없습니다" in config.claude_backend_problem()
     monkeypatch.setattr(config, "CLAUDE_BACKEND", "nope")
     assert "올바르지 않습니다" in config.claude_backend_problem()
+
+
+def test_split_with_slash_line_breaks():
+    """AI가 프롬프트의 줄바꿈 표시(" / ")를 분할 조각에 그대로 쓴 경우도 원문 일치로 인정."""
+    original = L(LineType.NARRATION, "책을 받아 들었다.\n글자가 없었다.\n철컥.")
+    result = {"lines": [entry(1, type="해설", split=[
+        {"type": "해설", "text": "책을 받아 들었다. / 글자가 없었다.", "character": "", "confidence": 0},
+        {"type": "효과음", "text": "철컥", "character": "", "confidence": 0},
+    ])]}
+    stats = {}
+    out = apply_result([(1, original)], result, 0.8, stats)
+    assert stats.get("splits_applied") == 1 and "splits_rejected" not in stats
+    assert out[0].text == "책을 받아 들었다.\n글자가 없었다."  # 줄바꿈 복원
+    assert out[1].display_text() == "<철컥>"

@@ -247,18 +247,20 @@ def build_user_message(
 # ------------------------------------------------------------------ API 호출
 
 
-def call_model(system: str, user: str) -> tuple[dict, Usage]:
-    """Claude 호출 (설정에 따라 CLI 또는 API). 테스트에서는 이 함수를 가짜로 바꿔 끼운다."""
+def call_model(system: str, user: str, schema: dict | None = None) -> tuple[dict, Usage]:
+    """Claude 호출 (설정에 따라 CLI 또는 API). schema: 응답 JSON 형식 (기본: 대본 변환용)
+    테스트에서는 이 함수를 가짜로 바꿔 끼운다."""
+    schema = schema or OUTPUT_SCHEMA
     if config.CLAUDE_BACKEND == "api":
-        return call_model_api(system, user)
-    return call_model_cli(system, user)
+        return call_model_api(system, user, schema)
+    return call_model_cli(system, user, schema)
 
 
 # CLI에 넘기지 않을 환경변수: API 키가 넘어가면 CLI가 요금제 대신 API 키로 과금한다.
 _CLI_BLOCKED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_WORKSPACE_ID", "CLAUDECODE")
 
 
-def call_model_cli(system: str, user: str) -> tuple[dict, Usage]:
+def call_model_cli(system: str, user: str, schema: dict | None = None) -> tuple[dict, Usage]:
     """Claude Code CLI(`claude -p`)로 호출. 도구는 모두 끈 상태로 JSON 답만 받는다."""
     import os
     import subprocess
@@ -272,7 +274,7 @@ def call_model_cli(system: str, user: str) -> tuple[dict, Usage]:
         cmd = [
             config.CLAUDE_CLI_PATH, "-p",
             "--output-format", "json",
-            "--json-schema", json.dumps(OUTPUT_SCHEMA, ensure_ascii=False),
+            "--json-schema", json.dumps(schema or OUTPUT_SCHEMA, ensure_ascii=False),
             "--system-prompt-file", str(system_file),
             "--tools", "",  # 원고 내용에 지시문이 섞여 있어도 명령 실행/파일 수정이 불가능하도록
             "--strict-mcp-config",
@@ -335,7 +337,7 @@ def call_model_cli(system: str, user: str) -> tuple[dict, Usage]:
         raise ConversionError("AI 응답 형식이 올바르지 않습니다.") from exc
 
 
-def call_model_api(system: str, user: str) -> tuple[dict, Usage]:
+def call_model_api(system: str, user: str, schema: dict | None = None) -> tuple[dict, Usage]:
     """Anthropic API(키) 호출."""
     import anthropic
 
@@ -351,7 +353,7 @@ def call_model_api(system: str, user: str) -> tuple[dict, Usage]:
             messages=[{"role": "user", "content": user}],
             output_config={
                 "effort": config.CLAUDE_EFFORT,
-                "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
+                "format": {"type": "json_schema", "schema": schema or OUTPUT_SCHEMA},
             },
             # 안전 분류기가 거절하면 서버가 권장 모델로 자동 재시도
             betas=["server-side-fallback-2026-07-01"],
@@ -410,7 +412,9 @@ def call_model_api(system: str, user: str) -> tuple[dict, Usage]:
 
 # ------------------------------------------------------------------ 결과 적용
 
-_NORM = re.compile(r"[\s“”\"‘’'.…,!?~\-<>·]|\(속\)|\(MF\)")
+_NORM = re.compile(r"[\s“”\"‘’'.…,!?~\-<>·/]|\(속\)|\(MF\)")
+# AI에 보낼 때 셀 안 줄바꿈을 " / " 로 표시하므로, 분할 조각에서 다시 줄바꿈으로 되돌린다
+_SLASH_BREAK = re.compile(r"\s+/\s+")
 
 
 def _norm(text: str) -> str:
@@ -445,7 +449,7 @@ def _safe_type(value: str, fallback: LineType) -> LineType:
 
 
 def _clean_piece_text(t: LineType, text: str) -> str:
-    text = text.strip()
+    text = _SLASH_BREAK.sub("\n", text.strip())
     if t in (LineType.EFFECT, LineType.MUSIC):
         text = text.strip("<>").rstrip(".").strip()
     if t == LineType.THOUGHT:

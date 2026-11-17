@@ -13,8 +13,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import config
 from app.database import init_db
-from app.routers import projects, script
-from app.services import conversion_service
+from app.routers import bible, projects, script
+from app.services import bible_service, conversion_service
 
 
 def setup_logging() -> None:
@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI):
     init_db()
     conversion_service.mark_interrupted_jobs()
     conversion_service.migrate_legacy_results()
+    bible_service.mark_interrupted_jobs()
     logger.info("서버 시작: DB=%s, 업로드 폴더=%s", config.DATABASE_PATH, config.UPLOAD_DIR)
     yield
     logger.info("서버 종료")
@@ -58,6 +59,7 @@ app = FastAPI(title=config.APP_NAME, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "app" / "static")), name="static")
 app.include_router(projects.router)
 app.include_router(script.router)
+app.include_router(bible.router)
 
 
 @app.exception_handler(StarletteHTTPException)

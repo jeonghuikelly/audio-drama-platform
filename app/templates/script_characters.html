@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}배역 목록 - {{ project.title }}{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}/script">&larr; 대본 검증·수정</a></p>
+<h1>배역 목록</h1>
+
+{% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+
+<p class="hint">대본에서 대사·속마음이 있는 배역입니다. <span class="mark-yellow">비슷한 이름</span>은 같은 사람일 수 있으니 확인해 보세요.
+  이름을 바꾸면 작품 전체 대본에 일괄 적용됩니다. (같은 이름으로 바꾸면 두 배역이 합쳐집니다)</p>
+
+<div class="table-wrap">
+  <table class="table char-table">
+    <thead><tr><th>배역</th><th>대사</th><th>추정(이름?)</th><th>등장 화</th><th>비슷한 이름</th><th>이름 바꾸기</th></tr></thead>
+    <tbody>
+    {% for c in characters %}
+      <tr>
+        <td><strong>{{ c.name }}</strong>{% if c.description %}<br><span class="muted small-text">{{ c.description }}</span>{% endif %}</td>
+        <td>{{ c.lines }}</td>
+        <td>{% if c.uncertain %}<span class="mark-yellow">{{ c.uncertain }}</span>{% else %}0{% endif %}</td>
+        <td class="wrap">{{ c.episodes|join(", ") }}</td>
+        <td>{% for s in c.similar %}<span class="mark-yellow">{{ s }}</span> {% endfor %}</td>
+        <td>
+          <form method="post" action="/projects/{{ project.id }}/script/rename" class="range-row"
+                onsubmit="return confirm('작품 전체에서 \'{{ c.name }}\' 을(를) 바꿉니다. 진행할까요?');">
+            <input type="hidden" name="old" value="{{ c.name }}">
+            <input type="hidden" name="back" value="characters">
+            <input name="new" placeholder="새 이름" required maxlength="100" list="character-list">
+            <button class="btn btn-small" type="submit">변경</button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">배역이 없습니다.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<datalist id="character-list">{% for c in characters %}<option value="{{ c.name }}">{% endfor %}</datalist>
+{% endblock %}

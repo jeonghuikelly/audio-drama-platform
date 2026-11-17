@@ -54,8 +54,23 @@ def script_editor(project_id: int, request: Request, db: Session = Depends(get_d
         "converting": bool(job and job.is_active),
         "msg": request.query_params.get("msg", ""),
         "error": request.query_params.get("error", ""),
+        "review_items": script_store.review_items(ws),
         "line_types": [t.value for t in LineType],
         "specials": [s.value for s in Special],
+    })
+
+
+@router.get("/projects/{project_id}/script/characters", response_class=HTMLResponse)
+def character_list(project_id: int, request: Request, db: Session = Depends(get_db)):
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return _not_found(request)
+    ws = script_store.load_working(project_id)
+    if ws is None:
+        return _not_found(request, "작업본 대본이 없습니다.")
+    return templates.TemplateResponse(request, "script_characters.html", {
+        "project": project, "characters": script_store.character_stats(ws),
+        "msg": request.query_params.get("msg", ""), "error": request.query_params.get("error", ""),
     })
 
 
@@ -138,16 +153,22 @@ def save_episode(project_id: int, index: int, payload: dict = Body(...), db: Ses
 
 
 @router.post("/projects/{project_id}/script/rename")
-def rename_character(project_id: int, old: str = Form(""), new: str = Form(""), db: Session = Depends(get_db)):
+def rename_character(project_id: int, old: str = Form(""), new: str = Form(""), back: str = Form(""),
+                     db: Session = Depends(get_db)):
+    def go(msg: str = "", error: str = ""):
+        url = _editor_url(project_id, msg=msg, error=error)
+        if back == "characters":
+            url = url.replace("/script?", "/script/characters?", 1)
+        return RedirectResponse(url, status_code=303)
+
     job = conversion_service.latest_job(db, project_id)
     if job is not None and job.is_active:
-        return RedirectResponse(_editor_url(project_id, error="AI 변환 중에는 배역을 바꿀 수 없습니다."), status_code=303)
+        return go(error="AI 변환 중에는 배역을 바꿀 수 없습니다.")
     try:
         count = script_store.rename_character(project_id, old, new)
     except ValueError as exc:
-        return RedirectResponse(_editor_url(project_id, error=str(exc)), status_code=303)
-    return RedirectResponse(_editor_url(project_id, msg=f"'{old.strip()}' → '{new.strip()}' {count}행 변경"),
-                            status_code=303)
+        return go(error=str(exc))
+    return go(msg=f"'{old.strip()}' → '{new.strip()}' {count}행 변경")
 
 
 @router.post("/projects/{project_id}/script/versions")

@@ -21,7 +21,7 @@ class Base(DeclarativeBase):
 
 def init_db() -> None:
     """테이블이 없으면 생성한다. (기존 데이터는 유지됨)"""
-    from app.models import conversion, project, script_version  # noqa: F401  모델을 등록하기 위해 import
+    from app.models import bible_job, conversion, project, script_version  # noqa: F401  모델을 등록하기 위해 import
 
     Base.metadata.create_all(bind=engine)
 

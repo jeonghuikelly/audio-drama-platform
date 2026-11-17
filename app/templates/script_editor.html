@@ -7,6 +7,7 @@
 <div class="page-head">
   <h1>대본 검증·수정</h1>
   <div class="btn-row">
+    <a class="btn" href="/projects/{{ project.id }}/script/characters">배역 목록</a>
     <a class="btn" href="/projects/{{ project.id }}/script.xlsx">XLSX 다운로드</a>
   </div>
 </div>
@@ -18,6 +19,24 @@
 <p class="hint">화 {{ summary.episodes }}개 · {{ "{:,}".format(summary.lines) }}행 ·
   <span class="mark-yellow">검토 필요 <span id="total-review">{{ summary.review_needed }}</span>행</span>
   · 노란색 = 화자 미상(?)/추정(이름?), 빨간 글씨 = 판별 모호/장소 불명확. 확인이 끝난 행은 [확인]을 누르세요.</p>
+
+<details class="card review-panel" {% if review_items and review_items|length <= 60 %}open{% endif %}>
+  <summary><strong>전체 검토 목록</strong> — {{ review_items|length }}{% if review_items|length >= 500 %}+{% endif %}행 (클릭하면 해당 행으로 이동)</summary>
+  {% if review_items %}
+  <div class="table-wrap review-list">
+    <table class="table">
+      <thead><tr><th>화</th><th>#</th><th>사유</th><th>배역</th><th>대사</th><th>메모</th></tr></thead>
+      <tbody>{% for it in review_items %}
+        <tr class="review-row" data-ep="{{ it.episode_index }}" data-line="{{ it.line }}" tabindex="0">
+          <td>{{ it.episode }}</td><td>{{ it.line }}</td>
+          <td>{% for r in it.reasons %}<span class="reason {{ 'reason-red' if r in ('장소 불명확', '판별 모호') else 'reason-yellow' }}">{{ r }}</span> {% endfor %}</td>
+          <td>{{ it.character }}</td><td>{{ it.text }}</td><td class="muted">{{ it.note }}</td>
+        </tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="muted">검토가 필요한 행이 없습니다.</p>{% endif %}
+</details>
 
 <div class="editor-layout">
   <aside class="episode-nav card">
