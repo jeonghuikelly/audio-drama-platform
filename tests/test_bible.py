@@ -218,7 +218,7 @@ def project_ready(client, monkeypatch):
     script_store.merge_ai_result(db, pid, working_script(), ["1. 시작", "2. 끝", "외전 1. 과거"], {}, note="t")
     db.close()
     monkeypatch.setattr(bible_service, "launch", bible_service.run_job)
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.setattr(ai_converter, "call_model", FakeBibleModel())
     return pid
@@ -266,7 +266,7 @@ def test_bible_api_save_and_validation(client, project_ready):
 
 def test_generate_requires_working_script(client, monkeypatch):
     from app import config
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     res = client.post("/projects", data={"title": "빈 작품", "description": ""},
                       files={"manuscript": ("원고.docx", _docx_bytes(), DOCX_MIME)}, follow_redirects=False)

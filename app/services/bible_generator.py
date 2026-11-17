@@ -30,7 +30,7 @@ from app.models.bible import (
     Relation,
 )
 from app.models.script import SPEAKER_TYPES, Script
-from app.services import ai_converter
+from app.services import ai_converter, llm
 from app.services.ai_converter import ConversionError, Usage
 from app.services.docx_parser import ParsedManuscript
 
@@ -142,7 +142,7 @@ def speaker_counts(script: Script) -> dict[str, Counter]:
 
 
 def _cached_call(cache_dir: Path, system: str, user: str, schema: dict, usage: Usage, stats: Counter) -> dict:
-    key = hashlib.sha256("\n".join([PROMPT_VERSION, config.CLAUDE_MODEL, config.CLAUDE_EFFORT,
+    key = hashlib.sha256("\n".join([PROMPT_VERSION, *llm.cache_parts(),
                                     json.dumps(schema, sort_keys=True), system, user]).encode()).hexdigest()[:32]
     path = cache_dir / f"{key}.json"
     if path.exists():
@@ -151,7 +151,7 @@ def _cached_call(cache_dir: Path, system: str, user: str, schema: dict, usage: U
     try:
         result, u = ai_converter.call_model(system, user, schema)
     except ai_converter.OutputTooLongError as exc:
-        raise BibleError("응답이 출력 한도를 넘었습니다. CLAUDE_MAX_TOKENS 를 늘려 주세요.") from exc
+        raise BibleError("응답이 출력 한도를 넘었습니다. .env 의 최대 출력 토큰 설정을 늘려 주세요.") from exc
     except ConversionError as exc:
         raise BibleError(str(exc)) from exc
     usage.add(u)

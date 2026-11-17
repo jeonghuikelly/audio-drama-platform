@@ -210,13 +210,13 @@ def sync_jobs(monkeypatch):
     from app.services import conversion_service
     from app import config
     monkeypatch.setattr(conversion_service, "launch", conversion_service.run_job)
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
 
 
 def test_convert_requires_api_key(client, project_id, monkeypatch):
     from app import config
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     page = client.get(f"/projects/{project_id}").text
     assert "ANTHROPIC_API_KEY 가 설정되지 않았습니다" in page
@@ -309,7 +309,7 @@ def test_real_call_model_parses_fallback_and_refusal(monkeypatch):
 
     import anthropic
     from app import config
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
     text = lambda t: types.SimpleNamespace(type="text", text=t)
     fallback = types.SimpleNamespace(type="fallback")
@@ -334,7 +334,7 @@ def test_real_call_model_parses_fallback_and_refusal(monkeypatch):
 def test_workspace_header(monkeypatch):
     import anthropic
     from app import config
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     seen = {}
 
     class Stop(Exception):
@@ -383,7 +383,7 @@ def _cli_payload(**kw):
 @pytest.fixture()
 def cli_backend(monkeypatch):
     from app import config
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "cli")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-cli")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-not-leak")
 
 
@@ -437,10 +437,10 @@ def test_cli_errors(monkeypatch, cli_backend):
 
 def test_backend_problem(monkeypatch):
     from app import config
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "cli")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-cli")
     monkeypatch.setattr(config, "CLAUDE_CLI_PATH", "no-such-claude-binary")
     assert "찾을 수 없습니다" in config.claude_backend_problem()
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "nope")
+    monkeypatch.setattr(config, "AI_PROVIDER", "nope")
     assert "올바르지 않습니다" in config.claude_backend_problem()
 
 

@@ -226,7 +226,7 @@ def sync_jobs(monkeypatch):
     from app import config
     from app.services import conversion_service
     monkeypatch.setattr(conversion_service, "launch", conversion_service.run_job)
-    monkeypatch.setattr(config, "CLAUDE_BACKEND", "api")
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
 
 

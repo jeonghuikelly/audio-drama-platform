@@ -101,10 +101,9 @@
 
 <section class="card" id="ai-convert">
   <h2>AI 대본 변환</h2>
-  <p class="hint">Claude가 원고의 화자·장소·특수 장면을 판단해 대본을 만듭니다. 원문은 바꾸지 않습니다.
+  <p class="hint">AI가 원고의 화자·장소·특수 장면을 판단해 대본을 만듭니다. 원문은 바꾸지 않습니다.
     화자 확신도 {{ (speaker_threshold * 100)|int }}% 이상만 배역을 확정하고, 미만은 <span class="mark-yellow">이름?</span>으로 표시합니다.
-    · 연동 {{ "Claude Code CLI (요금제 사용량)" if claude_backend == "cli" else "Anthropic API (토큰 과금)" }}
-    · 모델 {{ claude_model }} / effort {{ claude_effort }}</p>
+    · 연동 <strong>{{ ai.label }}</strong> ({{ ai.billing }}) · 모델 {{ ai.model }} / 사고 수준 {{ ai.effort }}</p>
 
   {% if job %}
     {% set js = job_summary %}
@@ -135,7 +134,7 @@
       {% endif %}
       <p class="hint">토큰: 입력 {{ "{:,}".format(job.input_tokens) }} · 출력 {{ "{:,}".format(job.output_tokens) }}
         · 캐시 쓰기 {{ "{:,}".format(job.cache_write_tokens) }} · 캐시 읽기 {{ "{:,}".format(job.cache_read_tokens) }}
-        · {{ "API 환산" if claude_backend == "cli" else "예상" }} 비용 약 ${{ "%.3f"|format(job.cost_usd) }}</p>
+        · {{ "API 환산" if ai.subscription else "예상" }} 비용 약 ${{ "%.3f"|format(job.cost_usd) }}</p>
     </div>
   {% endif %}
 
@@ -143,7 +142,7 @@
     <div class="alert alert-warn">{{ backend_problem }}</div>
   {% elif analysis and not (job and job.is_active) %}
     <form class="form convert-form" method="post" action="/projects/{{ project.id }}/convert"
-          onsubmit="return confirm('{{ "Claude 요금제 사용량이 차감됩니다." if claude_backend == "cli" else "Claude API 비용이 발생합니다." }} 진행할까요?');">
+          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 진행할까요?');">
       <label>변환 범위</label>
       <div class="range-row">
         <select name="episode_from">
@@ -192,7 +191,7 @@
 
 <section class="card" id="bible">
   <h2>인물표 · 장소표 · 줄거리/관계도</h2>
-  <p class="hint">작업본 대본의 화를 기준으로 Claude가 화별 정보를 모은 뒤 작품 전체로 정리합니다.
+  <p class="hint">작업본 대본의 화를 기준으로 AI가 화별 정보를 모은 뒤 작품 전체로 정리합니다.
     대사가 있는 배역만 인물표에 넣고, 원문 인용은 원고에 실제로 있는 문장만 남깁니다.</p>
 
   {% if bible_job %}
@@ -223,7 +222,7 @@
           {% if bs.characters_skipped %}· 대사 없는/배역명 불일치 인물 제외 {{ bs.characters_skipped }}{% endif %}</p>
       {% endif %}
       <p class="hint">토큰: 입력 {{ "{:,}".format(bible_job.input_tokens) }} · 출력 {{ "{:,}".format(bible_job.output_tokens) }}
-        · {{ "API 환산" if claude_backend == "cli" else "예상" }} 비용 약 ${{ "%.3f"|format(bible_job.cost_usd) }}</p>
+        · {{ "API 환산" if ai.subscription else "예상" }} 비용 약 ${{ "%.3f"|format(bible_job.cost_usd) }}</p>
     </div>
   {% endif %}
 
@@ -246,7 +245,7 @@
     <p class="muted">먼저 AI 대본 변환으로 작업본 대본을 만들어 주세요.</p>
   {% elif not (bible_job and bible_job.is_active) and not (job and job.is_active) %}
     <form class="form convert-form" method="post" action="/projects/{{ project.id }}/bible/generate"
-          onsubmit="return confirm('{{ "Claude 요금제 사용량이 차감됩니다." if claude_backend == "cli" else "Claude API 비용이 발생합니다." }} 작업본의 화 {{ working.episodes }}개로 생성할까요?');">
+          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 작업본의 화 {{ working.episodes }}개로 생성할까요?');">
       {% if bible %}
         <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
           다시 생성 (현재 내용은 백업, 이미 처리한 화는 다시 호출하지 않음)</label>

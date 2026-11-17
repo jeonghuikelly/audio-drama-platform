@@ -18,7 +18,7 @@
 4. [전체 작업 흐름](#4-전체-작업-흐름)
 5. [기능별 사용법](#5-기능별-사용법)
 6. [대본 작성 규칙 요약](#6-대본-작성-규칙-요약)
-7. [Claude 연동](#7-claude-연동)
+7. [AI 연동](#7-ai-연동-gemini--chatgpt--claude)
 8. [시스템 구조](#8-시스템-구조)
 9. [테스트와 품질 측정](#9-테스트와-품질-측정)
 10. [문제 해결](#10-문제-해결)
@@ -98,10 +98,15 @@
 |---|---|
 | OS | Ubuntu 26.04 (WSL2) — 지시서의 22.04와 다르지만 문제 없음 |
 | Python | 3.14 (가상환경 `.venv`) |
-| 주요 라이브러리 | FastAPI, Uvicorn, Jinja2, SQLAlchemy, python-docx, openpyxl, python-dotenv, anthropic |
-| Claude 연동 | Claude Code CLI (Pro 요금제 로그인) — 기본값 |
+| 주요 라이브러리 | FastAPI, Uvicorn, Jinja2, SQLAlchemy, python-docx, openpyxl, python-dotenv, google-genai, openai, anthropic |
+| AI 연동 | Google Gemini API (기본) — ChatGPT·Claude 로 전환 가능 (7.3) |
 
 ### 3.2 처음 설치
+
+> **다른 PC(Windows 포함)에서 소스만 받아 실행**: Windows 는 `setup.bat` → `run.bat` 더블클릭, Ubuntu/WSL/macOS 는 `./setup.sh` → `./run.sh`.
+> `.env` 가 없으면 `.env.example` 로 자동 생성됩니다. 자세한 내용은 README 2장.
+
+아래는 수동 설치 방법입니다.
 
 ```bash
 cd ~/projects/audio-drama-platform
@@ -137,17 +142,18 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 
 | 설정 | 기본값 | 설명 |
 |---|---|---|
-| `CLAUDE_BACKEND` | `cli` | `cli`: Claude Code CLI(요금제) / `api`: API 키(토큰 과금) |
-| `CLAUDE_MODEL` | `claude-opus-5-5` | 변환 모델 |
-| `CLAUDE_EFFORT` | `medium` | 사고 깊이 (`low`~`max`, 높을수록 정확·비쌈) |
+| `AI_PROVIDER` | `gemini` | AI 공급자: `gemini` / `openai` / `claude-cli` / `claude-api` (7.3 참고) |
+| `GEMINI_API_KEY` · `GEMINI_MODEL` | (비움) · `gemini-4-carbon` | Gemini 키·모델 |
+| `OPENAI_API_KEY` · `OPENAI_MODEL` | (비움) · `gpt-5` | ChatGPT 키·모델 |
+| `CLAUDE_MODEL` · `CLAUDE_EFFORT` | `claude-opus-5-5` · `medium` | Claude 모델·사고 깊이 |
 | `SPEAKER_CONFIDENCE_THRESHOLD` | `0.8` | 화자 확정 기준 (미만은 `이름?` 노란색) |
 | `CONVERT_CHUNK_LINES` | `300` | 한 번에 AI에 보낼 행 수 |
-| `CLAUDE_CLI_TIMEOUT` | `1800` | CLI 한 구간 최대 대기(초) |
+| `AI_TIMEOUT` | `1800` | AI 한 번 호출 최대 대기(초) |
 | `NARRATION_MAX_CHARS` | `500` | 해설 한 셀 최대 글자 수 |
 | `MAX_UPLOAD_SIZE_MB` | `20` | 업로드 최대 용량 |
 | `ANTHROPIC_API_KEY` | (비움) | `api` 방식일 때만 사용 |
 | `ANTHROPIC_WORKSPACE_ID` | (비움) | 워크스페이스에 묶이지 않은 API 키일 때만 |
-| `PRICE_*_PER_M` | Opus 5.5 단가 | 화면에 표시하는 비용 추정용 |
+| `GEMINI_PRICE_*` · `OPENAI_PRICE_*` · `PRICE_*` | 공급자별 | 화면에 표시하는 비용 추정용 단가 |
 
 ---
 
@@ -318,7 +324,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 
 ---
 
-## 7. Claude 연동
+## 7. AI 연동 (Gemini · ChatGPT · Claude)
 
 ### 7.1 변환 방식: "주석만 단다"
 
@@ -342,21 +348,84 @@ AI가 대본을 새로 쓰지 않는다.
 | 0.8 미만 (후보 있음) | `이름?` + 노란색 + F열 "화자 추정 60%: 근거" |
 | 판단 불가 | `?` + 노란색 |
 
-### 7.3 CLI 방식 vs API 방식
+### 7.3 AI 공급자 바꾸기 (Gemini · ChatGPT · Claude)
 
-| | CLI (`CLAUDE_BACKEND=cli`, 기본) | API (`CLAUDE_BACKEND=api`) |
-|---|---|---|
-| 과금 | Claude 요금제(Pro/Max) 사용량 | Console 선불 크레딧 (토큰당) |
-| 준비 | `claude` 로그인 (요금제 계정) | `.env` 에 API 키 (+ 필요 시 워크스페이스 ID) |
-| 한도 | 요금제 사용 한도 (Claude Code 대화와 공유) | API 요금 한도 |
-| 용도 | **개인 로컬 POC** | 여러 사람이 쓰는 서비스 운영 |
+AI 호출은 `app/services/llm/` 한 곳에 모여 있고, **`.env` 의 `AI_PROVIDER` 한 줄**로 공급자를 바꾼다.
+대본 변환·인물표 생성·80% 기준·캐시·중단·원문 검증은 공급자와 관계없이 똑같이 동작한다.
 
-**CLI 방식 안전장치** (`ai_converter.call_model_cli`)
+| `AI_PROVIDER` | 공급자 | 과금 | 꼭 넣을 설정 |
+|---|---|---|---|
+| `gemini` (현재 기본값) | Google Gemini API | 토큰 과금 (Google AI Studio) | `GEMINI_API_KEY`, `GEMINI_MODEL` |
+| `openai` | OpenAI (ChatGPT) API | 토큰 과금 (OpenAI 플랫폼) | `OPENAI_API_KEY`, `OPENAI_MODEL` |
+| `claude-cli` | Claude Code CLI | Claude 요금제(Pro/Max) 사용량 | `claude` 로그인 (요금제 계정) |
+| `claude-api` | Anthropic Claude API | 토큰 과금 (Console 크레딧) | `ANTHROPIC_API_KEY` (+필요 시 `ANTHROPIC_WORKSPACE_ID`) |
+
+**바꾸는 순서 (예: Gemini → ChatGPT)**
+
+1. 키 발급: [OpenAI API 키](https://platform.openai.com/api-keys) / [Gemini API 키](https://aistudio.google.com/apikey) / [Claude Console](https://platform.claude.com)
+2. `.env` 수정 (키는 채팅·코드에 붙여넣지 말고 파일에만)
+   ```
+   AI_PROVIDER=openai
+   OPENAI_API_KEY=sk-...
+   OPENAI_MODEL=gpt-5
+   ```
+3. 모델 이름 확인 (토큰 사용 없음)
+   ```bash
+   cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m tools.list_models openai
+   ```
+4. **서버 재시작** (`--reload` 는 `.env` 변경을 감지하지 못함)
+5. 작품 상세 화면 "AI 대본 변환" 설명에 바뀐 공급자·모델이 표시되는지 확인
+6. **1화만 먼저 변환**해 품질을 재측정 (`tools/evaluate_conversion.py`). 공급자마다 확신도를 매기는 성향이 달라 `SPEAKER_CONFIDENCE_THRESHOLD` 조정이 필요할 수 있다.
+
+**알아둘 점**
+
+- 공급자·모델이 바뀌면 AI 결과 캐시도 따로 쓴다. (예전 공급자로 돌아가면 그때의 캐시를 다시 쓴다)
+- 이미 만든 작업본·인물표는 그대로 남는다. 새 공급자로 다시 만들려면 해당 화를 다시 변환한다.
+- 비용 표시는 `.env` 의 공급자별 단가(`GEMINI_PRICE_*`, `OPENAI_PRICE_*`, Claude 는 `PRICE_*`)로 계산한다. 단가를 비우면 0으로 표시된다.
+- **Gemini 주의**: Gemini는 저작물 문장을 그대로 길게 재현하면 응답을 멈출 수 있다(`RECITATION`). 이 시스템은 원문 문장을 옮기는 작업이 있어 생길 수 있으므로, 발생하면 화면에 안내가 나오고 다시 시도하거나 공급자를 바꾼다.
+- **Gemini 무료 등급**은 요청 수 제한이 있고 입력이 Google 서비스 개선에 쓰일 수 있다. 원고는 저작권 자료이므로 **결제를 연결한 키(유료 등급)** 를 권장한다.
+- 오류 안내: 키 없음/잘못됨, 모델 없음(→ `tools.list_models`), 사용 한도, 안전 정책 차단을 공급자별 한글 문구로 보여준다. Gemini 는 사용 한도(429)·서버 오류(5xx) 시 10초·30초 뒤 자동 재시도한다.
+
+**Claude CLI 방식 안전장치** (`llm/claude_provider.call_cli`)
 - `--tools ""`: 모든 도구 비활성 → 원고에 어떤 문장이 있어도 명령 실행·파일 수정 불가
-- `.env` 의 API 키를 CLI에 넘기지 않음 → 요금제 대신 API로 과금되는 것 방지
+- `.env` 의 API 키(Anthropic·Gemini·OpenAI 모두)를 CLI에 넘기지 않음 → 요금제 대신 API로 과금되는 것 방지
 - 빈 임시 폴더에서 실행, 세션 기록 저장 안 함, 원고는 표준 입력으로 전달
 
-**사용량 참고**: 프롤로그(8행) 1회 ≈ 10초, API 환산 약 $0.09. 1권 전체(약 4,500행, 15구간 이상)는 요금제 한도에 걸릴 수 있으므로 화 단위로 나눠 진행한다. 한도에 걸려도 끝난 구간은 저장되어 이어서 할 수 있다.
+### 7.4 (참고) Gemini CLI 로 연결하는 방법
+
+지금은 Gemini를 **API 키 방식**으로 연결한다(서버에서 안정적이고, 응답 JSON 형식을 강제할 수 있음).
+
+> **확인 결과 (2026-11-17)**: 구글 계정 로그인 방식은 **사용할 수 없다.** 설치 후 로그인하면
+> `IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals ... migrate to the Antigravity suite`
+> 오류가 나며, 개인용 무료 등급(Gemini Code Assist for individuals)이 Gemini CLI 지원을 종료하고 Antigravity 제품군으로 옮겨 갔다.
+> Gemini CLI 를 API 키로 쓰는 것은 가능하지만, 과금이 Gemini API 와 같으므로 이 프로젝트에서는 **Gemini API 공급자(`AI_PROVIDER=gemini`)를 그대로 쓴다.**
+> 아래 내용은 참고용으로 남겨 둔다.
+Claude Code CLI처럼 **구글 계정 로그인으로 쓰는 Gemini CLI** 도 가능하지만, 아직 이 프로젝트에 연결 코드는 없다. 필요하면 아래 준비 후 `gemini-cli` 공급자를 추가한다.
+
+1. 설치 (Node.js 20 이상 필요 — 이 PC는 v22 설치됨)
+   ```bash
+   npm install -g @google/gemini-cli
+   ```
+   권한 오류가 나면 `npm config set prefix ~/.local` 후 다시 설치 (`~/.local/bin` 이 PATH에 있어야 함)
+2. 로그인: `gemini` 실행 → **Login with Google** 선택 → 브라우저 인증 → 종료
+3. 동작 확인 (헤드리스 모드: `-p` 로 질문, `--output-format json` 으로 결과를 JSON으로)
+   ```bash
+   gemini -p "안녕이라고만 답해" --output-format json
+   ```
+4. 연결 코드 추가 시 반드시 확인할 것 (설치된 버전에서 직접 검증 후 구현)
+   - **도구 비활성화**: Gemini CLI도 셸 명령·파일 수정 도구를 가진 에이전트다. 원고 내용에 의한 명령 실행을 막도록 도구를 모두 끄는 설정을 확인해야 한다. (공식 문서에서 헤드리스 모드의 도구 끄기 방법을 아직 확인하지 못함)
+   - **응답 형식**: API의 JSON 형식 강제 기능이 CLI에는 없을 수 있어, 프롬프트로 JSON을 요청하고 결과를 엄격히 검사해야 한다.
+   - **API 키 차단**: Claude CLI처럼 `.env` 의 키가 CLI로 넘어가지 않게 한다.
+   - **무료 한도·데이터 정책**: 구글 계정 로그인의 무료 사용 한도와 데이터 사용 정책을 확인한다.
+
+| | Gemini API (현재) | Gemini CLI (선택) |
+|---|---|---|
+| 인증 | API 키 | 구글 계정 로그인 |
+| 응답 JSON 형식 강제 | 지원 | 확인 필요 (프롬프트 + 검사) |
+| 도구 실행 위험 | 없음 (텍스트만 응답) | 도구를 꺼야 함 |
+| 서버 백그라운드 실행 | 안정적 | 로그인 만료 등 관리 필요 |
+
+참고: [Gemini CLI 헤드리스 모드 공식 문서](https://google-gemini.github.io/gemini-cli/docs/cli/headless.html)
 
 ---
 
@@ -387,7 +456,12 @@ audio-drama-platform/
 │   │   ├── docx_parser.py      # 원고 분석 (목차, 화 분할, 서식 코드)
 │   │   ├── text_cleaner.py     # 따옴표 정제, 해설/대사/속마음 분리
 │   │   ├── draft_builder.py    # 규칙 기반 초안 (AI 입력)
-│   │   ├── ai_converter.py     # Claude 호출(CLI/API), 결과 적용, 캐시, 중단
+│   │   ├── llm/                # ★ AI 공급자 교체형 연결 (AI_PROVIDER)
+│   │   │   ├── __init__.py         # 공통: 공급자 선택, 사용량·비용, 캐시 구분, 설정 점검
+│   │   │   ├── gemini_provider.py  # Google Gemini API
+│   │   │   ├── openai_provider.py  # OpenAI(ChatGPT) API
+│   │   │   └── claude_provider.py  # Claude Code CLI / Anthropic API
+│   │   ├── ai_converter.py     # 대본 변환: 요청 구성, 결과 적용, 캐시, 중단
 │   │   ├── conversion_service.py # 변환 작업 실행(백그라운드)·진행률·작업본 반영
 │   │   ├── script_store.py     # 작업본 저장·병합·버전·배역 일괄 변경
 │   │   ├── xlsx_writer.py      # 대본 → XLSX (템플릿 서식)
@@ -402,7 +476,9 @@ audio-drama-platform/
 │   └── static/                 # CSS, JS (upload.js, script_editor.js)
 ├── data/                       # (Git 제외) DB, 작품별 원고·작업본·변환 캐시
 ├── docs/                       # 이 지침서, 대본 가이드, samples/(Git 제외)
-├── tools/evaluate_conversion.py # 샘플 대비 정확도 측정
+├── tools/
+│   ├── evaluate_conversion.py  # 샘플 대비 정확도 측정
+│   └── list_models.py          # 공급자별 사용 가능한 모델 목록 (토큰 사용 없음)
 ├── tests/                      # pytest
 └── logs/app.log                # (Git 제외)
 ```
@@ -477,6 +553,11 @@ python -m tools.evaluate_conversion data/uploads/<작품ID>/conversion/job<작�
 | 증상 | 원인 | 해결 |
 |---|---|---|
 | 오류 원인을 모르겠음 | — | `logs/app.log` 확인 |
+| "GEMINI_API_KEY 가 설정되지 않았습니다" 등 | 고른 공급자의 키 없음 | `.env` 에 키 입력 후 서버 재시작 |
+| "모델을 찾을 수 없습니다" | 모델 이름 오류·종료 | `python -m tools.list_models` 로 확인 후 `*_MODEL` 수정 |
+| Gemini `RECITATION` 중단 | 원문 재현 차단 | 다시 시도, `CONVERT_CHUNK_LINES` 줄이기, 또는 공급자 변경 |
+| Gemini "할당량이 없습니다" (429, `...FreeTier`) | **무료 등급 키**는 상위 모델(예: `gemini-4-carbon`) 할당량이 0 | Google AI Studio 에서 키의 프로젝트에 결제 연결(유료 등급) 또는 무료 등급 모델 사용 |
+| Gemini 503 `UNAVAILABLE` | 모델 수요 폭주 (일시적) | 자동 재시도(10초·30초) 후에도 실패하면 잠시 뒤 다시 실행 |
 | `Address already in use` | 서버가 이미 실행 중 | 기존 터미널 종료 또는 `--port 8001` |
 | `.env` 를 고쳤는데 반영 안 됨 | `--reload` 는 `.env` 를 감시하지 않음 | 서버 재시작 |
 | "Claude Code CLI에 로그인되어 있지 않습니다" | WSL의 `claude` 미로그인 (데스크톱 앱 로그인과 별개) | `claude` → `/login` → 요금제 계정 |
@@ -503,7 +584,7 @@ python -m tools.evaluate_conversion data/uploads/<작품ID>/conversion/job<작�
 | 템플릿을 열어서 XLSX 작성 | 엑셀 테마 색을 샘플과 똑같이 |
 | AI는 주석만, 원문은 프로그램이 보존 | 원문 훼손 방지, 비용 절감, 검증 가능 |
 | 규칙 기반 화자 추론 대신 AI 확신도 80% 기준 | 웹소설은 화자가 거의 명시되지 않아 규칙으로 한계 |
-| 연동 기본값 CLI (요금제) | 개인 POC 단계, API 계정 크레딧 없음 |
+| 연동 기본값 CLI (요금제) → **006에서 Gemini API 로 변경** | AI 공급자 교체형 구조 (`AI_PROVIDER`), ChatGPT·Claude 로 언제든 전환 |
 | CLI 호출 시 도구 전부 끔 | 원고 내용에 의한 명령 실행 위험 차단 |
 | 중단 = 현재 구간 끝낸 뒤 멈춤 | 이미 쓴 사용량의 결과를 살림 |
 | 작업본 1개 + 버전 기록 | 웹 수정·업로드·AI 결과를 한 곳에서 관리, 실수 복구 |

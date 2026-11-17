@@ -14,6 +14,10 @@ os.environ["DATABASE_PATH"] = str(_TMP / "test.db")
 os.environ["UPLOAD_DIR"] = str(_TMP / "uploads")
 os.environ["LOG_DIR"] = str(_TMP / "logs")
 os.environ["MAX_UPLOAD_SIZE_MB"] = "1"
+# 실제 .env 의 AI 설정·키를 테스트가 읽지 않도록 고정 (load_dotenv 는 이미 있는 값을 덮어쓰지 않음)
+os.environ["AI_PROVIDER"] = "claude-cli"
+for _key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_WORKSPACE_ID"):
+    os.environ[_key] = ""
 
 import pytest  # noqa: E402
 from docx import Document  # noqa: E402

@@ -8,6 +8,7 @@
 > - 지시서 003: 작품 정보 수정 + **Claude API 대본 변환** (화자·장소·특수 장면 주석, 확신도 80% 기준)
 > - 지시서 004: **작업본 대본** 중심 흐름 — 변환 중단, 웹 검증·수정, XLSX 다운로드/재업로드, 버전 관리
 > - 지시서 005: **인물표·장소표·줄거리/관계도** 생성·편집·XLSX, 전체 검토 목록, 배역 목록
+> - 지시서 006: **AI 공급자 교체형 구조** — 기본 Gemini, `.env` 의 `AI_PROVIDER` 로 ChatGPT·Claude 전환 ([지침서 7.3](docs/GUIDE.md))
 > - 캐릭터/TTS 설정은 다음 단계에서 구현합니다.
 
 > 📘 개발·운영 전체 지침: [`docs/GUIDE.md`](docs/GUIDE.md)
@@ -16,17 +17,27 @@
 
 - Ubuntu (WSL2 포함), Python 3.10 이상 (개발 환경: Python 3.14)
 
-## 2. 설치 (최초 1회)
+## 2. 다른 PC에서 실행하기 (소스만 받아서)
 
-```bash
-cd ~/projects/audio-drama-platform
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # 필요하면 .env 값 수정
-```
+`.env`(API 키), DB, 업로드한 원고는 GitHub에 올라가지 않습니다. 소스만 받아도 아래처럼 실행하면 필요한 것을 자동으로 만듭니다.
 
-## 3. 서버 실행
+**준비물**: Python 3.10 이상 ([python.org](https://www.python.org/downloads/) — Windows 설치 시 *Add python.exe to PATH* 체크), 인터넷 연결
+
+| | Windows | Ubuntu / WSL / macOS |
+|---|---|---|
+| 처음 설치 | `setup.bat` 더블클릭 | `./setup.sh` |
+| 서버 실행 | `run.bat` 더블클릭 (설치가 안 됐으면 자동 설치) | `./run.sh` |
+| 테스트 | `test.bat` | `.venv/bin/python -m pytest -q` |
+| 가상환경 폴더 | `.venv-win` | `.venv` |
+
+- 설치 스크립트가 하는 일: Python 확인 → 가상환경 생성 → 라이브러리 설치(`requirements.txt`) → `data/`, `logs/` 폴더 생성 → **`.env` 가 없으면 `.env.example` 을 복사해서 만듦**
+- 실행 후 브라우저에서 http://127.0.0.1:8000 (Windows 는 자동으로 열림)
+- 포트 바꾸기: Windows `set PORT=8001` 후 `run.bat` / Linux `PORT=8001 ./run.sh`
+- **AI 기능**: 만들어진 `.env` 에 `AI_PROVIDER` 와 해당 API 키를 넣고 서버를 다시 시작 ([지침서 7.3](docs/GUIDE.md))
+- 다른 PC의 작업 데이터(작품·원고·대본)는 옮겨지지 않습니다. 옮기려면 서버를 끄고 `data/` 폴더를 통째로 복사하세요.
+- Windows 와 WSL 에서 같은 폴더를 번갈아 써도 가상환경이 섞이지 않도록 폴더를 나눴습니다 (`.venv-win` / `.venv`).
+
+## 3. 개발용 실행 (코드 수정 시 자동 재시작)
 
 ```bash
 cd ~/projects/audio-drama-platform
@@ -34,10 +45,7 @@ source .venv/bin/activate
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-브라우저에서 접속: **http://127.0.0.1:8000**
-(WSL2에서 실행해도 Windows 브라우저에서 같은 주소로 접속됩니다.)
-
-종료: 터미널에서 `Ctrl + C`
+`--reload` 는 코드(.py)가 바뀌면 자동으로 다시 시작하지만 `.env` 변경은 감지하지 못합니다 → `.env` 를 고치면 서버를 다시 시작하세요.
 
 ## 4. 테스트
 

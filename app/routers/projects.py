@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
-from app.services import conversion_service, file_service, project_service, script_service, script_store
+from app.services import llm, conversion_service, file_service, project_service, script_service, script_store
 from app.services.conversion_service import ConversionStartError
 from app.services.docx_parser import ManuscriptParseError
 from app.services.file_service import FileValidationError
@@ -144,10 +144,8 @@ def _render_detail(
             "bible": bible_service.bible_summary(bible_service.load_bible(project.id)),
             "bible_job": bible_job,
             "bible_job_summary": bible_service.job_summary(bible_job),
-            "backend_problem": config.claude_backend_problem(),
-            "claude_backend": config.CLAUDE_BACKEND,
-            "claude_model": config.CLAUDE_MODEL,
-            "claude_effort": config.CLAUDE_EFFORT,
+            "backend_problem": llm.problem(),
+            "ai": llm.info(),
             "speaker_threshold": config.SPEAKER_CONFIDENCE_THRESHOLD,
         },
         status_code=status_code,

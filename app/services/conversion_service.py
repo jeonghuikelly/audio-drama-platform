@@ -28,7 +28,7 @@ from app.models.project import (
     STATUS_UPLOADED,
     Project,
 )
-from app.services import ai_converter, draft_builder, file_service, script_service, script_store, xlsx_writer
+from app.services import ai_converter, llm, draft_builder, file_service, script_service, script_store, xlsx_writer
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ def latest_completed_job(db: Session, project_id: int) -> ConversionJob | None:
 def start_conversion(
     db: Session, project: Project, episode_from: int, episode_to: int, confirm_overwrite: bool = False
 ) -> ConversionJob:
-    problem = config.claude_backend_problem()
+    problem = llm.problem()
     if problem:
         raise ConversionStartError(problem)
     manuscript = script_service.analyze(project)  # 원고가 없으면 ManuscriptParseError
@@ -85,8 +85,8 @@ def start_conversion(
     job = ConversionJob(
         project_id=project.id,
         status=JOB_QUEUED,
-        model=config.CLAUDE_MODEL,
-        effort=config.CLAUDE_EFFORT,
+        model=llm.job_model_label(),
+        effort=config.ai_effort()[:10],
         episode_from=episode_from,
         episode_to=episode_to,
     )

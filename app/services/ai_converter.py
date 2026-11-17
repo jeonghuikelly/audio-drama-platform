@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from app import config
+from app.services import llm
 from app.models.script import (
     SPEAKER_TYPES,
     Episode,
@@ -109,12 +110,10 @@ OUTPUT_SCHEMA = {
 }
 
 
-class ConversionError(Exception):
-    """사용자에게 보여줄 변환 오류."""
-
-
-class OutputTooLongError(ConversionError):
-    """응답이 max_tokens에 걸려 잘림 → 덩어리를 더 작게 나눠 재시도."""
+# 공통 오류/사용량은 app.services.llm 에 있다 (예전 이름 유지)
+ConversionError = llm.LLMError
+OutputTooLongError = llm.OutputTooLongError
+Usage = llm.Usage
 
 
 class ConversionCancelled(Exception):
@@ -123,29 +122,6 @@ class ConversionCancelled(Exception):
     def __init__(self, partial: "ConversionResult"):
         super().__init__("사용자가 변환을 중단했습니다.")
         self.partial = partial
-
-
-@dataclass
-class Usage:
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_write_tokens: int = 0
-    cache_read_tokens: int = 0
-
-    def add(self, other: "Usage") -> None:
-        self.input_tokens += other.input_tokens
-        self.output_tokens += other.output_tokens
-        self.cache_write_tokens += other.cache_write_tokens
-        self.cache_read_tokens += other.cache_read_tokens
-
-    @property
-    def cost_usd(self) -> float:
-        return (
-            self.input_tokens * config.PRICE_INPUT_PER_M
-            + self.output_tokens * config.PRICE_OUTPUT_PER_M
-            + self.cache_write_tokens * config.PRICE_CACHE_WRITE_PER_M
-            + self.cache_read_tokens * config.PRICE_CACHE_READ_PER_M
-        ) / 1_000_000
 
 
 @dataclass
@@ -244,170 +220,13 @@ def build_user_message(
     return "\n".join(parts)
 
 
-# ------------------------------------------------------------------ API 호출
+# ------------------------------------------------------------------ AI 호출
 
 
 def call_model(system: str, user: str, schema: dict | None = None) -> tuple[dict, Usage]:
-    """Claude 호출 (설정에 따라 CLI 또는 API). schema: 응답 JSON 형식 (기본: 대본 변환용)
+    """AI 호출 (.env 의 AI_PROVIDER 에 따라 Gemini / OpenAI / Claude). schema: 응답 JSON 형식 (기본: 대본 변환용)
     테스트에서는 이 함수를 가짜로 바꿔 끼운다."""
-    schema = schema or OUTPUT_SCHEMA
-    if config.CLAUDE_BACKEND == "api":
-        return call_model_api(system, user, schema)
-    return call_model_cli(system, user, schema)
-
-
-# CLI에 넘기지 않을 환경변수: API 키가 넘어가면 CLI가 요금제 대신 API 키로 과금한다.
-_CLI_BLOCKED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_WORKSPACE_ID", "CLAUDECODE")
-
-
-def call_model_cli(system: str, user: str, schema: dict | None = None) -> tuple[dict, Usage]:
-    """Claude Code CLI(`claude -p`)로 호출. 도구는 모두 끈 상태로 JSON 답만 받는다."""
-    import os
-    import subprocess
-    import tempfile
-
-    env = {k: v for k, v in os.environ.items() if k not in _CLI_BLOCKED_ENV}
-    with tempfile.TemporaryDirectory(prefix="ads-cli-") as workdir:
-        # 빈 임시 폴더에서 실행: 프로젝트 파일/설정(CLAUDE.md 등)을 읽지 않도록
-        system_file = Path(workdir) / "system.md"
-        system_file.write_text(system, encoding="utf-8")
-        cmd = [
-            config.CLAUDE_CLI_PATH, "-p",
-            "--output-format", "json",
-            "--json-schema", json.dumps(schema or OUTPUT_SCHEMA, ensure_ascii=False),
-            "--system-prompt-file", str(system_file),
-            "--tools", "",  # 원고 내용에 지시문이 섞여 있어도 명령 실행/파일 수정이 불가능하도록
-            "--strict-mcp-config",
-            "--no-session-persistence",
-            "--model", config.CLAUDE_MODEL,
-            "--effort", config.CLAUDE_EFFORT,
-        ]
-        try:
-            proc = subprocess.run(
-                cmd, input=user, capture_output=True, text=True, encoding="utf-8",
-                cwd=workdir, env=env, timeout=config.CLAUDE_CLI_TIMEOUT,
-            )
-        except FileNotFoundError as exc:
-            raise ConversionError(f"Claude Code CLI({config.CLAUDE_CLI_PATH})를 찾을 수 없습니다.") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise ConversionError(f"Claude Code CLI 응답이 {config.CLAUDE_CLI_TIMEOUT}초 안에 오지 않았습니다.") from exc
-
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        logger.error("CLI 출력 해석 실패 (exit=%s): stdout=%s stderr=%s",
-                     proc.returncode, proc.stdout[:500], proc.stderr[:500])
-        raise ConversionError("Claude Code CLI 응답을 해석하지 못했습니다. (logs/app.log 참고)") from exc
-
-    u = data.get("usage") or {}
-    usage = Usage(
-        input_tokens=u.get("input_tokens", 0) or 0,
-        output_tokens=u.get("output_tokens", 0) or 0,
-        cache_write_tokens=u.get("cache_creation_input_tokens", 0) or 0,
-        cache_read_tokens=u.get("cache_read_input_tokens", 0) or 0,
-    )
-    logger.info(
-        "Claude CLI 응답: stop=%s terminal=%s error=%s in=%d out=%d cache_w=%d cache_r=%d cli_cost=$%s",
-        data.get("stop_reason"), data.get("terminal_reason"), data.get("is_error"),
-        usage.input_tokens, usage.output_tokens, usage.cache_write_tokens, usage.cache_read_tokens,
-        data.get("total_cost_usd"),
-    )
-
-    if data.get("is_error"):
-        message = str(data.get("result") or data.get("api_error_status") or "알 수 없는 오류")
-        if "login" in message.lower() or "logged in" in message.lower():
-            raise ConversionError(
-                "Claude Code CLI에 로그인되어 있지 않습니다. Ubuntu 터미널에서 `claude` 를 실행해 /login 으로 로그인한 뒤 다시 시도해 주세요."
-            )
-        raise ConversionError(f"Claude Code CLI 오류: {message[:300]}")
-    if data.get("stop_reason") == "max_tokens":
-        raise OutputTooLongError("응답이 출력 한도를 넘었습니다.")
-    if data.get("stop_reason") == "refusal":
-        raise ConversionError("AI가 이 구간의 변환을 거절했습니다.")
-
-    structured = data.get("structured_output")
-    if isinstance(structured, dict):
-        return structured, usage
-    text = str(data.get("result") or "").strip()
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-    try:
-        return json.loads(text), usage
-    except json.JSONDecodeError as exc:
-        logger.error("CLI 결과 JSON 파싱 실패: %s", text[:500])
-        raise ConversionError("AI 응답 형식이 올바르지 않습니다.") from exc
-
-
-def call_model_api(system: str, user: str, schema: dict | None = None) -> tuple[dict, Usage]:
-    """Anthropic API(키) 호출."""
-    import anthropic
-
-    headers = {}
-    if config.anthropic_workspace_id():
-        headers["anthropic-workspace-id"] = config.anthropic_workspace_id()
-    client = anthropic.Anthropic(max_retries=4, default_headers=headers or None)
-    try:
-        with client.beta.messages.stream(
-            model=config.CLAUDE_MODEL,
-            max_tokens=config.CLAUDE_MAX_TOKENS,
-            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": user}],
-            output_config={
-                "effort": config.CLAUDE_EFFORT,
-                "format": {"type": "json_schema", "schema": schema or OUTPUT_SCHEMA},
-            },
-            # 안전 분류기가 거절하면 서버가 권장 모델로 자동 재시도
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-        ) as stream:
-            message = stream.get_final_message()
-    except anthropic.AuthenticationError as exc:
-        raise ConversionError("API 키가 올바르지 않습니다. .env 의 ANTHROPIC_API_KEY 를 확인해 주세요.") from exc
-    except anthropic.PermissionDeniedError as exc:
-        raise ConversionError("API 키에 이 모델을 사용할 권한이 없습니다.") from exc
-    except anthropic.NotFoundError as exc:
-        raise ConversionError(f"모델을 찾을 수 없습니다: {config.CLAUDE_MODEL}") from exc
-    except anthropic.RateLimitError as exc:
-        raise ConversionError("API 사용량 한도에 걸렸습니다. 잠시 후 다시 시도해 주세요.") from exc
-    except anthropic.BadRequestError as exc:
-        if "anthropic-workspace-id" in str(exc.message):
-            raise ConversionError(
-                "이 API 키는 워크스페이스에 묶여 있지 않습니다. .env 에 ANTHROPIC_WORKSPACE_ID 를 추가하거나, "
-                "Claude Console에서 워크스페이스용 API 키를 새로 발급해 주세요."
-            ) from exc
-        raise ConversionError(f"Claude API 요청 오류 (400): {exc.message}") from exc
-    except anthropic.APIStatusError as exc:
-        raise ConversionError(f"Claude API 오류 ({exc.status_code}): {exc.message}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise ConversionError("Claude API에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.") from exc
-
-    u = message.usage
-    usage = Usage(
-        input_tokens=u.input_tokens or 0,
-        output_tokens=u.output_tokens or 0,
-        cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0,
-        cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
-    )
-    logger.info(
-        "Claude 응답: request_id=%s model=%s stop=%s in=%d out=%d cache_w=%d cache_r=%d",
-        getattr(message, "_request_id", ""), message.model, message.stop_reason,
-        usage.input_tokens, usage.output_tokens, usage.cache_write_tokens, usage.cache_read_tokens,
-    )
-
-    if message.stop_reason == "refusal":
-        category = getattr(message.stop_details, "category", None) if message.stop_details else None
-        raise ConversionError(f"AI가 이 구간의 변환을 거절했습니다. (분류: {category or '미상'})")
-    if message.stop_reason == "max_tokens":
-        raise OutputTooLongError("응답이 출력 한도를 넘었습니다.")
-
-    # 서버 측 fallback이 일어났다면 마지막 fallback 블록 이후의 텍스트만 사용
-    blocks = list(message.content)
-    last_fallback = max((i for i, b in enumerate(blocks) if b.type == "fallback"), default=-1)
-    text = "".join(b.text for b in blocks[last_fallback + 1:] if b.type == "text")
-    try:
-        return json.loads(text), usage
-    except json.JSONDecodeError as exc:
-        logger.error("AI 응답 JSON 파싱 실패: %s", text[:500])
-        raise ConversionError("AI 응답 형식이 올바르지 않습니다.") from exc
+    return llm.call(system, user, schema or OUTPUT_SCHEMA)
 
 
 # ------------------------------------------------------------------ 결과 적용
@@ -629,7 +448,7 @@ def _convert_chunk(system, work_title, ep_title, chunk, context, registry, thres
                    part: str = "") -> list[ScriptLine]:
     user = build_user_message(work_title, ep_title, chunk, context, registry, part)
     key = hashlib.sha256(
-        "\n".join([PROMPT_VERSION, config.CLAUDE_MODEL, config.CLAUDE_EFFORT, system, user]).encode()
+        "\n".join([PROMPT_VERSION, *llm.cache_parts(), system, user]).encode()
     ).hexdigest()[:32]
     cache_file = cache_dir / f"{key}.json"
 
@@ -642,7 +461,7 @@ def _convert_chunk(system, work_title, ep_title, chunk, context, registry, thres
             result, u = call_model(system, user)
         except OutputTooLongError:
             if len(chunk) < MIN_SPLIT_LINES:
-                raise ConversionError(f"'{ep_title}' 구간의 응답이 너무 깁니다. CLAUDE_MAX_TOKENS 를 늘려 주세요.")
+                raise ConversionError(f"'{ep_title}' 구간의 응답이 너무 깁니다. .env 의 최대 출력 토큰(CLAUDE_MAX_TOKENS / GEMINI_MAX_OUTPUT_TOKENS / OPENAI_MAX_OUTPUT_TOKENS)을 늘려 주세요.")
             half = len(chunk) // 2
             logger.info("출력 한도 초과 → 구간을 반으로 나눠 재시도: %s (%d행)", ep_title, len(chunk))
             first = _convert_chunk(system, work_title, ep_title, chunk[:half], context, registry,

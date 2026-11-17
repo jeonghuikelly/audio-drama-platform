@@ -23,7 +23,7 @@ from app.models.conversion import (
     JOB_RUNNING,
 )
 from app.models.project import Project
-from app.services import bible_generator, bible_xlsx, conversion_service, file_service, script_service, script_store
+from app.services import llm, bible_generator, bible_xlsx, conversion_service, file_service, script_service, script_store
 from app.services.ai_converter import Usage
 
 logger = logging.getLogger(__name__)
@@ -93,7 +93,7 @@ def latest_job(db: Session, project_id: int) -> BibleJob | None:
 
 
 def start_generation(db: Session, project: Project, confirm_overwrite: bool = False) -> BibleJob:
-    problem = config.claude_backend_problem()
+    problem = llm.problem()
     if problem:
         raise BibleStartError(problem)
     if script_store.load_working(project.id) is None:
@@ -108,7 +108,7 @@ def start_generation(db: Session, project: Project, confirm_overwrite: bool = Fa
     if load_bible(project.id) is not None and not confirm_overwrite:
         raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 백업)'에 체크해 주세요.")
 
-    job = BibleJob(project_id=project.id, status=JOB_QUEUED, model=config.CLAUDE_MODEL, effort=config.CLAUDE_EFFORT)
+    job = BibleJob(project_id=project.id, status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
     db.add(job)
     db.commit()
     db.refresh(job)
