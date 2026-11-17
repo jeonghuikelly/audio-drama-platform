@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -73,6 +73,15 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     return projects.templates.TemplateResponse(
         request, "not_found.html", {"message": message}, status_code=exc.status_code
     )
+
+
+FAVICON_PATH = config.BASE_DIR / "app" / "static" / "favicon.ico"
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """브라우저가 기본으로 요청하는 /favicon.ico (페이지의 <link rel="icon"> 과 같은 파일)."""
+    return FileResponse(FAVICON_PATH, media_type="image/x-icon")
 
 
 @app.get("/health")

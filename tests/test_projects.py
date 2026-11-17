@@ -210,3 +210,11 @@ def test_edit_project_validation(client):
 
 def test_edit_project_not_found(client):
     assert client.post("/projects/9999/edit", data={"title": "x"}).status_code == 404
+
+
+def test_favicon(client):
+    res = client.get("/favicon.ico")
+    assert res.status_code == 200 and res.headers["content-type"] == "image/x-icon"
+    assert res.content[:4] == b"\x00\x00\x01\x00"  # ICO 파일 시그니처
+    assert client.get("/static/favicon.ico").status_code == 200
+    assert '<link rel="icon" href="/static/favicon.ico"' in client.get("/").text

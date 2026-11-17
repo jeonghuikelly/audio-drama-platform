@@ -29,3 +29,6 @@ docs/samples/
 
 # Windows 가상환경 (setup.bat)
 .venv-win/
+
+# Windows 에서 복사한 파일의 다운로드 표시 정보
+*:Zone.Identifier
