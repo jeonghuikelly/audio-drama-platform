@@ -23,6 +23,16 @@ STATUS_LABELS = {
 }
 
 
+# 작품 유형 (작업을 시작할 때 고름)
+TYPE_DRAMA = "drama"  # 오디오드라마: AI 대본 변환(화자·장소) → 인물표 → 배역별 TTS
+TYPE_AUDIOBOOK = "audiobook"  # 오디오북: 원본 검수(문장 분리) → 읽을 내용 → 성우 1명
+
+TYPE_LABELS = {
+    TYPE_DRAMA: "오디오드라마",
+    TYPE_AUDIOBOOK: "오디오북",
+}
+
+
 def _now() -> datetime:
     return datetime.now()
 
@@ -36,6 +46,11 @@ class Project(Base):
     original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     stored_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default=STATUS_REGISTERED)
+    project_type: Mapped[str] = mapped_column(String(20), nullable=False, default=TYPE_DRAMA)
+    # 오디오북 파일명용: book_{작품명}_({쪽})_{도서번호}-{순번}_{성우}_{YYMMDD}{작업자}.xlsx
+    book_number: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    narrator: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    worker: Mapped[str] = mapped_column(String(30), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_now, onupdate=_now
@@ -44,3 +59,11 @@ class Project(Base):
     @property
     def status_label(self) -> str:
         return STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def is_audiobook(self) -> bool:
+        return self.project_type == TYPE_AUDIOBOOK
+
+    @property
+    def type_label(self) -> str:
+        return TYPE_LABELS.get(self.project_type, self.project_type)

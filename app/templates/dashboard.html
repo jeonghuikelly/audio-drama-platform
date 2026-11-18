@@ -10,6 +10,7 @@
   <table class="table">
     <thead>
       <tr>
+        <th>유형</th>
         <th>작품명</th>
         <th>원고 파일명</th>
         <th>등록일</th>
@@ -20,6 +21,7 @@
     <tbody>
       {% for p in projects %}
       <tr>
+        <td><span class="badge badge-type">{{ p.type_label }}</span></td>
         <td><a href="/projects/{{ p.id }}">{{ p.title }}</a></td>
         <td>{{ p.original_filename or "-" }}</td>
         <td>{{ p.created_at.strftime("%Y-%m-%d %H:%M") }}</td>

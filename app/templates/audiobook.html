@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}오디오북 대본 - {{ project.title }} - {{ APP_NAME }}{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}">&larr; 작품 상세</a></p>
+
+{% if saved == "regenerated" %}<div class="alert alert-success">원고로 대본을 다시 만들었습니다. (이전 내용은 백업됨)</div>{% endif %}
+{% if saved == "meta" %}<div class="alert alert-success">파일명 정보를 저장했습니다.</div>{% endif %}
+{% if saved == "parts" %}<div class="alert alert-success">쪽 범위·포함 여부를 저장했습니다.</div>{% endif %}
+{% if saved == "uploaded" %}<div class="alert alert-success">수정본을 반영했습니다. (이전 상태는 백업됨 — 아래 '백업'에서 되돌릴 수 있습니다)</div>{% endif %}
+{% if saved == "upload_cancelled" %}<div class="alert alert-success">업로드를 취소했습니다. 바뀐 것은 없습니다.</div>{% endif %}
+{% if saved == "restored" %}<div class="alert alert-success">백업으로 되돌렸습니다. (되돌리기 전 상태도 백업됨)</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+
+<div class="page-head">
+  <h1>오디오북 대본 — {{ project.title }}</h1>
+  <span class="badge badge-uploaded">오디오북</span>
+</div>
+
+{% if not book %}
+  <section class="card">
+    <p class="muted">원고 DOCX를 올리면 대본이 자동으로 만들어집니다. (AI를 쓰지 않아 비용이 없습니다)</p>
+    <a class="btn" href="/projects/{{ project.id }}">작품 상세로</a>
+  </section>
+{% else %}
+{% set s = summary %}
+<section class="card">
+  <h2>원고 정리 결과 (1차 원본 검수)</h2>
+  <dl class="info">
+    <dt>대본</dt><dd>{{ "{:,}".format(s.lines) }}행 · 문장 {{ "{:,}".format(s.sentences) }} · 제목 {{ s.headings }}</dd>
+    <dt>차례</dt><dd>{{ s.toc_matched }}/{{ s.toc_total }}개 제목을 본문에서 찾음 (찾은 제목은 차례의 쪽 번호를 그대로 사용)</dd>
+    <dt>본문에서 뺀 것</dt><dd>{{ book.excluded|join(" · ") or "-" }}</dd>
+    <dt>읽을 내용(E열)</dt><dd>부연 설명 괄호 {{ s.edits }}곳 삭제 (처리 전/후 열에 기록) · 숫자·영어 읽기 변환은 2단계</dd>
+    <dt>검토 필요</dt><dd>{% if s.review %}<span class="mark-yellow">{{ s.review }}행</span> — XLSX에서는 노란 칸 + 메모로 표시{% else %}없음{% endif %}</dd>
+    <dt>마지막 변경</dt><dd>{{ s.updated_at|replace("T", " ") }}</dd>
+  </dl>
+  {% if flag_counts %}
+  <p class="hint">{% for label, n in flag_counts %}{{ label }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+  {% endif %}
+  <form method="post" action="/projects/{{ project.id }}/audiobook/regenerate" class="inline-form"
+        onsubmit="return confirm('원고로 대본을 처음부터 다시 만듭니다. 지금 내용은 백업됩니다. 진행할까요?');">
+    {% if has_uploads %}
+      <label class="check"><input type="checkbox" name="confirm" value="1">
+        수정본을 반영한 파일이 있습니다 — 다시 만들면 수정 내용이 사라지는 것을 확인했습니다 (백업은 남음)</label>
+    {% endif %}
+    <button class="btn btn-small" type="submit">원고로 다시 만들기</button>
+  </form>
+</section>
+
+<section class="card" id="meta">
+  <h2>파일명 정보</h2>
+  <p class="hint">파일명: <code>book_{작품명}_({시작쪽}~{끝쪽})_{도서번호}-{순번}_{성우}_{YYMMDD}{작업자명}.xlsx</code> · 시트 이름: <code>{성우}성우님</code></p>
+  <form class="form" method="post" action="/projects/{{ project.id }}/audiobook/meta">
+    <div class="range-row">
+      <label>도서번호 <input name="book_number" type="text" maxlength="20" value="{{ project.book_number }}" placeholder="예) 07" size="6"></label>
+      <label>성우 <input name="narrator" type="text" maxlength="30" value="{{ project.narrator }}" placeholder="예) 홍길동" size="10"></label>
+      <label>작업자 <input name="worker" type="text" maxlength="30" value="{{ project.worker }}" placeholder="예) 율아" size="10"></label>
+      <button class="btn btn-primary" type="submit">저장</button>
+    </div>
+  </form>
+</section>
+
+<section class="card" id="parts">
+  <h2>파일 목록</h2>
+  <p class="hint">자동분할은 파일당 {{ max_lines }}행 이내로 분할을 진행합니다.<br>
+    쪽 번호: <strong>차례</strong> = 차례에 적힌 쪽, <strong>추정</strong> = 글자 수로 계산한 쪽(원본 책과 맞춰 고쳐 주세요).
+    끝 쪽은 다음 파일 시작 쪽 − 1로 채웁니다. 순번은 '포함'한 파일 순서대로 1부터 붙습니다.<br>
+    <strong>수정본 올리기</strong>: 내려받은 파일을 수정원칙에 따라 고쳐 저장한 뒤, 그 파일 행의 [수정본 올리기]로 올리면 미리보기 후 그 파일만 교체됩니다.</p>
+  {% for p in parts %}
+    <form id="upload-{{ p.index }}" method="post" enctype="multipart/form-data"
+          action="/projects/{{ project.id }}/audiobook/parts/{{ p.index }}/upload"></form>
+  {% endfor %}
+  <form method="post" action="/projects/{{ project.id }}/audiobook/parts">
+    <input type="hidden" name="count" value="{{ parts|length }}">
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>#</th><th>포함</th><th>시작 제목 ~ 마지막 제목</th><th>행</th><th>쪽 범위</th><th>검토</th><th>파일</th><th>수정본</th></tr></thead>
+        <tbody>
+        {% for p in parts %}
+          <tr>
+            <td>{{ p.index + 1 }}</td>
+            <td><input type="checkbox" name="include_{{ p.index }}" value="1" {% if p.include %}checked{% endif %}></td>
+            <td>{{ p.start_title }}{% if p.last_heading != p.start_title %}<br><span class="muted small">~ {{ p.last_heading }}</span>{% endif %}</td>
+            <td>{% if p.over %}<span class="mark-red">{{ p.lines }}</span>{% else %}{{ p.lines }}{% endif %}</td>
+            <td style="white-space:nowrap">
+              <input type="text" name="page_from_{{ p.index }}" value="{{ p.page_from if p.page_from is not none }}" size="4" inputmode="numeric"> ~
+              <input type="text" name="page_to_{{ p.index }}" value="{{ p.page_to if p.page_to is not none }}" size="4" inputmode="numeric">
+              <span class="muted small">{{ "수정함" if p.page_edited else ("차례" if p.page_exact else "추정") }}</span>
+            </td>
+            <td>{% if p.review %}<span class="mark-yellow">{{ p.review }}</span>{% else %}-{% endif %}</td>
+            <td class="small">
+              {% if not p.include %}<span class="muted">제외</span>
+              {% elif p.filename %}<a href="/projects/{{ project.id }}/audiobook/parts/{{ p.index }}.xlsx">{{ p.filename }}</a>
+              {% else %}<span class="muted">입력 필요: {{ p.problems|join(", ") }}</span>{% endif %}
+            </td>
+            <td class="small" style="white-space:nowrap">
+              {% if p.uploaded_at %}<span class="badge badge-uploaded" title="{{ p.uploaded_filename }}">반영됨 {{ p.uploaded_at[5:16]|replace("T", " ") }}</span><br>{% endif %}
+              <label class="btn btn-small file-btn">수정본 올리기
+                <input type="file" name="file" accept=".xlsx" form="upload-{{ p.index }}" class="hidden"
+                       onchange="if (this.files.length) this.form.submit();">
+              </label>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="actions-left btn-row">
+      <button class="btn btn-primary" type="submit">쪽 범위·포함 저장</button>
+      <a class="btn" href="/projects/{{ project.id }}/audiobook.zip">포함한 파일 모두 받기 (ZIP)</a>
+      <a class="btn btn-small" href="/projects/{{ project.id }}/audiobook.zip?marks=0" title="노란 칸·메모 없이">검토 표시 없이 ZIP</a>
+    </div>
+  </form>
+</section>
+
+{% if backups %}
+<section class="card" id="backups">
+  <h2>백업 (최근 {{ backups|length }}개)</h2>
+  <p class="hint">다시 만들기·수정본 적용·되돌리기 직전 상태가 자동으로 저장됩니다. 되돌려도 지금 상태가 먼저 백업되므로 다시 되돌릴 수 있습니다.</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>시각</th><th>종류</th><th></th></tr></thead>
+      <tbody>{% for b in backups %}
+        <tr><td>{{ b.time }}</td><td>{{ b.reason }}</td>
+          <td><form method="post" action="/projects/{{ project.id }}/audiobook/backups/restore" class="inline-form"
+                    onsubmit="return confirm('{{ b.time }} ({{ b.reason }}) 상태로 되돌릴까요?');">
+            <input type="hidden" name="name" value="{{ b.name }}">
+            <button class="btn btn-small" type="submit">이 상태로 되돌리기</button></form></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% endif %}
+{% endblock %}

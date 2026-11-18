@@ -2,10 +2,11 @@
 
 웹소설 Word(DOCX) 원고를 AI 오디오드라마 대본(XLSX)으로 변환·검증하고,
 인물표·장소표를 만들어 등장인물별 TTS 목소리 매핑까지 이어 가는 **로컬 제작 플랫폼**입니다. (POC/MVP)
+책 원고를 **오디오북 대본**(원본 / 읽을 내용, 성우 1명)으로 만드는 기능도 있습니다. 작품을 등록할 때 유형을 고릅니다.
 
-> 📘 개발·운영 전체 지침: [`docs/GUIDE.md`](docs/GUIDE.md) · 대본 규칙: [`docs/script_guide.md`](docs/script_guide.md)
+> 📘 개발·운영 전체 지침: [`docs/GUIDE.md`](docs/GUIDE.md) · 드라마 대본 규칙: [`docs/script_guide.md`](docs/script_guide.md) · 오디오북 규칙: [`docs/audiobook_rules.md`](docs/audiobook_rules.md)
 
-## 현재 기능 (지시서 001~006)
+## 현재 기능 (지시서 001~006 + 오디오북 1단계)
 
 | 지시서 | 내용 |
 |---|---|
@@ -15,8 +16,9 @@
 | 004 | **작업본 대본** — 변환 중단, 웹 검증·수정, XLSX 다운로드/재업로드, 버전·되돌리기 |
 | 005 | **인물표·장소표·줄거리/관계도** 생성·편집·XLSX, 전체 검토 목록, 배역 목록 |
 | 006 | **AI 공급자 교체형 구조** (Claude·Gemini·ChatGPT), Windows/Linux 실행 스크립트 |
+| 오디오북 1단계 | **작품 유형(오디오드라마/오디오북)**, 1차 원본 검수 규칙으로 원고 정리·문장 분리, 900행·쪽 단위 파일 분할, 샘플 서식 XLSX/ZIP, **수정본 XLSX 파일 단위 교체**·백업 되돌리기 |
 
-다음 단계: 캐릭터별 TTS 목소리 매핑.
+다음 단계: 오디오북 2단계(편집 화면, 숫자·영어 읽기 변환), 캐릭터별 TTS 목소리 매핑.
 
 ---
 
@@ -68,16 +70,24 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pytest -q
 ```
 
-- 현재 **107개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
-- `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 3개는 건너뜁니다.
+- 현재 **135개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
+- `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 4개는 건너뜁니다.
 
 ## 5. 작업 흐름
 
 ```
+[오디오드라마]
 작품 등록 + 원고 DOCX → 원고 분석(자동) → AI 대본 변환(화 범위, 중단 가능)
    → ★ 작업본 대본 ★ ─ 웹 검증·수정 / XLSX 다운로드 / 수정한 XLSX 재업로드 / 버전·되돌리기
    → 인물표·장소표·줄거리/관계도 생성 → 보기·수정 / XLSX 다운로드
    → (다음 단계) 캐릭터별 TTS 목소리 매핑
+
+[오디오북]  (AI 없음, 비용 없음)
+작품 등록(유형: 오디오북, 도서번호·성우·작업자) + 원고 DOCX
+   → 원고 정리·문장 분리(자동) → 파일 나누기(900행 이내, 제목 경계) → 쪽 범위 확인
+   → XLSX / ZIP 다운로드  book_{작품명}_({쪽})_{도서번호}-{순번}_{성우}_{YYMMDD}{작업자}.xlsx
+   → 엑셀에서 수정원칙대로 고침 → [수정본 올리기] → 미리보기 → 그 파일만 교체 (자동 백업)
+   → (2단계) 웹 편집·읽을 내용 변환 → TTS
 ```
 
 ## 6. 화면 / URL
@@ -100,6 +110,11 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 | `POST /projects/{id}/bible/generate` · `/bible/cancel` | 인물표·장소표 생성 · 중단 |
 | `GET /projects/{id}/bible` · `GET/PUT /api/projects/{id}/bible` | 인물표 보기·수정 · 조회/저장 API |
 | `GET /projects/{id}/bible.xlsx` | 인물표·장소표·줄거리/관계도 XLSX 다운로드 |
+| `GET /projects/{id}/audiobook` | 오디오북 대본: 정리 결과, 파일명 정보, 파일 목록(자동분할·내려받기·수정본 올리기), 백업 |
+| `POST /projects/{id}/audiobook/meta` · `/parts` · `/regenerate` | 도서번호·성우·작업자 / 쪽 범위·포함 / 원고로 다시 만들기 |
+| `GET /projects/{id}/audiobook/parts/{n}.xlsx` · `GET /projects/{id}/audiobook.zip` | 파일 하나 / 포함한 파일 모두 (`?marks=0` 검토 표시 없이) |
+| `POST /projects/{id}/audiobook/parts/{n}/upload` → `/audiobook/upload/apply` (또는 `/cancel`) | 수정본 XLSX 올리기 → 미리보기 → 그 파일만 교체 |
+| `POST /projects/{id}/audiobook/backups/restore` | 백업으로 되돌리기 |
 | `GET /health` | 서버 동작 확인 |
 
 ## 7. 폴더 구조
@@ -115,12 +130,13 @@ audio-drama-platform/
 │   │   ├── docx_parser · text_cleaner · draft_builder   # 원고 분석, 규칙 기반 초안
 │   │   ├── ai_converter · conversion_service            # AI 대본 변환, 작업 실행
 │   │   ├── script_store · script_upload · xlsx_writer · xlsx_reader   # 작업본, 버전, XLSX 입출력
-│   │   └── bible_generator · bible_service · bible_xlsx  # 인물표·장소표·줄거리
-│   ├── resources/       # XLSX 템플릿, AI 지시문(prompts/)
+│   │   ├── bible_generator · bible_service · bible_xlsx  # 인물표·장소표·줄거리
+│   │   └── audiobook_parser · audiobook_sentences · audiobook_script · audiobook_xlsx · audiobook_service  # 오디오북
+│   ├── resources/       # XLSX 템플릿(드라마·인물표·오디오북), AI 지시문(prompts/), 오디오북 규칙 목록(rules/)
 │   ├── templates/ · static/
 ├── data/                # (Git 제외) DB, 작품별 원고·작업본·인물표·AI 캐시
-├── docs/                # GUIDE.md(지침서), script_guide.md(대본 규칙), samples/(Git 제외)
-├── tools/               # evaluate_conversion(정확도 측정), list_models(모델 목록)
+├── docs/                # GUIDE.md(지침서), script_guide.md(드라마 규칙), audiobook_rules.md(오디오북 규칙), samples/(Git 제외)
+├── tools/               # evaluate_conversion(드라마 정확도), evaluate_audiobook(오디오북 정확도), list_models(모델 목록)
 ├── tests/
 ├── setup.bat · run.bat · test.bat · setup.sh · run.sh
 ├── .env.example · requirements.txt
@@ -130,6 +146,7 @@ audio-drama-platform/
 
 - 원고: `.docx` 만, 최대 20MB(`MAX_UPLOAD_SIZE_MB`), 실제로 열리는 DOCX인지 확인, 파일명 경로·특수문자 제거, 이미 원고가 있으면 덮어쓰지 않음
 - 대본 XLSX 재업로드: `.xlsx` 만, 다운로드한 양식 그대로 수정, 미리보기 후 적용 (직전 상태 자동 백업)
+- 작품 유형: `drama`(오디오드라마, 기본) / `audiobook`(오디오북) — 대본 작업을 시작한 뒤에는 바꿀 수 없음
 - 작품 상태: `registered`(등록됨) → `uploaded`(원고 업로드 완료) → `converting`(AI 변환 중) → `converted`(AI 대본 완료) / `convert_failed`(AI 변환 실패)
 - 작업 상태(변환·인물표 생성): `queued` → `running` → `completed` / `failed` / `cancelling` → `cancelled`
 

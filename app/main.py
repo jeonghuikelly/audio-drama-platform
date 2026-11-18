@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import config
 from app.database import init_db
-from app.routers import bible, projects, script
+from app.routers import audiobook, bible, projects, script
 from app.services import bible_service, conversion_service
 
 
@@ -60,6 +60,7 @@ app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "app" / "static
 app.include_router(projects.router)
 app.include_router(script.router)
 app.include_router(bible.router)
+app.include_router(audiobook.router)
 
 
 @app.exception_handler(StarletteHTTPException)

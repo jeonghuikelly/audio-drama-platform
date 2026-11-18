@@ -10,15 +10,20 @@
 
 <div class="page-head">
   <h1>{{ project.title }}</h1>
-  <span class="badge badge-{{ project.status }}">{{ project.status_label }}</span>
+  <span class="badge badge-type">{{ project.type_label }}</span>
+  {% if not project.is_audiobook %}<span class="badge badge-{{ project.status }}">{{ project.status_label }}</span>{% endif %}
 </div>
 
 <section class="card">
   <h2>기본 정보</h2>
   <dl class="info">
     <dt>작품 ID</dt><dd>{{ project.id }}</dd>
+    <dt>작품 유형</dt><dd>{{ project.type_label }}</dd>
     <dt>작품명</dt><dd>{{ project.title }}</dd>
     <dt>작품 설명</dt><dd class="pre">{{ project.description or "-" }}</dd>
+    {% if project.is_audiobook %}
+    <dt>도서번호 · 성우 · 작업자</dt><dd>{{ project.book_number or "-" }} · {{ project.narrator or "-" }} · {{ project.worker or "-" }}</dd>
+    {% endif %}
     <dt>등록일</dt><dd>{{ project.created_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
     <dt>수정일</dt><dd>{{ project.updated_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
   </dl>
@@ -32,6 +37,22 @@
       <label for="edit-description">작품 설명</label>
       <textarea id="edit-description" name="description" rows="4"
                 maxlength="{{ DESCRIPTION_MAX_LENGTH }}">{{ edit_form.description }}</textarea>
+      <label for="edit-type">작품 유형</label>
+      {% if type_locked %}
+        <p class="hint">{{ project.type_label }} — 대본 작업을 이미 시작해서 유형을 바꿀 수 없습니다.</p>
+      {% else %}
+        <select id="edit-type" name="project_type">
+          <option value="drama" {% if edit_form.project_type == "drama" %}selected{% endif %}>오디오드라마</option>
+          <option value="audiobook" {% if edit_form.project_type == "audiobook" %}selected{% endif %}>오디오북</option>
+        </select>
+      {% endif %}
+      {% if project.is_audiobook %}
+      <div class="range-row">
+        <label>도서번호 <input name="book_number" type="text" maxlength="20" value="{{ edit_form.book_number }}" size="6"></label>
+        <label>성우 <input name="narrator" type="text" maxlength="30" value="{{ edit_form.narrator }}" size="10"></label>
+        <label>작업자 <input name="worker" type="text" maxlength="30" value="{{ edit_form.worker }}" size="10"></label>
+      </div>
+      {% endif %}
       <div class="actions">
         <a class="btn" href="/projects/{{ project.id }}">취소</a>
         <button class="btn btn-primary" type="submit">저장</button>
@@ -66,6 +87,29 @@
   {% endif %}
 </section>
 
+{% if project.is_audiobook %}
+<section class="card" id="audiobook">
+  <h2>오디오북 대본</h2>
+  <p class="hint">1차 원본 검수 규칙(줄 잇기·문장 분리·괄호)으로 원고를 정리해 샘플과 같은 서식의 XLSX를 만듭니다.
+    파일당 900행 이내로 나누고, 쪽 범위를 확인한 뒤 내려받으세요. AI를 쓰지 않아 비용이 없습니다.</p>
+  {% if audiobook_error %}
+    <div class="alert alert-error" role="alert">{{ audiobook_error }}</div>
+  {% elif audiobook %}
+    <div class="draft-box">
+      <div>
+        <strong>{{ "{:,}".format(audiobook.lines) }}행 · 문장 {{ "{:,}".format(audiobook.sentences) }} · 파일 {{ audiobook.parts_included }}/{{ audiobook.parts }}개</strong>
+        <p class="hint">{% if audiobook.review %}<span class="mark-yellow">검토 필요 {{ audiobook.review }}행</span>{% else %}검토 필요 행 없음{% endif %}
+          · 차례 {{ audiobook.toc_matched }}/{{ audiobook.toc_total }} · 마지막 변경 {{ audiobook.updated_at|replace("T", " ") }}</p>
+      </div>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="/projects/{{ project.id }}/audiobook">대본 · 파일 나누기</a>
+      </div>
+    </div>
+  {% else %}
+    <p class="muted">원고 DOCX를 올리면 대본이 자동으로 만들어집니다.</p>
+  {% endif %}
+</section>
+{% else %}
 <section class="card">
   <h2>원고 분석</h2>
   {% if analysis_error %}
@@ -260,4 +304,5 @@
   <p>대본에서 추출한 등장인물별로 TTS 목소리를 지정하는 기능이 이곳에 추가될 예정입니다.</p>
   <button class="btn" type="button" disabled>캐릭터 설정</button>
 </section>
+{% endif %}
 {% endblock %}

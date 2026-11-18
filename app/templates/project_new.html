@@ -1,5 +1,17 @@
 {% extends "base.html" %}
-{% block title %}신규 작품 등록 - {{ APP_NAME }}{% endblock %}
+{% block title %}신규 작품 등록 - {{ APP_NAME }}<script>
+  // 오디오북을 고르면 도서번호·성우·작업자 칸을 보여준다
+  (function () {
+    var box = document.querySelector("[data-audiobook-fields]");
+    function sync() {
+      var checked = document.querySelector("[data-type-radio]:checked");
+      box.classList.toggle("hidden", !checked || checked.value !== "audiobook");
+    }
+    document.querySelectorAll("[data-type-radio]").forEach(function (r) { r.addEventListener("change", sync); });
+    sync();
+  })();
+</script>
+{% endblock %}
 {% block content %}
 <h1>신규 작품 등록</h1>
 
@@ -9,6 +21,23 @@
 
 <form class="card form" method="post" action="/projects" enctype="multipart/form-data"
       data-upload-form data-max-mb="{{ MAX_UPLOAD_SIZE_MB }}">
+  <label>작품 유형 <span class="req">*</span></label>
+  <div class="type-choice">
+    <label class="check"><input type="radio" name="project_type" value="drama" {% if form.project_type != "audiobook" %}checked{% endif %} data-type-radio>
+      오디오드라마 <span class="muted small">— 웹소설 → AI 대본 변환(화자·장소), 인물표, 배역별 TTS</span></label>
+    <label class="check"><input type="radio" name="project_type" value="audiobook" {% if form.project_type == "audiobook" %}checked{% endif %} data-type-radio>
+      오디오북 <span class="muted small">— 책 원고 → 원본 검수(문장 분리)·읽을 내용, 성우 1명, 파일당 900행</span></label>
+  </div>
+
+  <div class="audiobook-fields" data-audiobook-fields>
+    <div class="range-row">
+      <label>도서번호 <input name="book_number" type="text" maxlength="20" value="{{ form.book_number }}" placeholder="예) 07" size="6"></label>
+      <label>성우 <input name="narrator" type="text" maxlength="30" value="{{ form.narrator }}" placeholder="예) 홍길동" size="10"></label>
+      <label>작업자 <input name="worker" type="text" maxlength="30" value="{{ form.worker }}" placeholder="예) 율아" size="10"></label>
+    </div>
+    <p class="hint">오디오북 파일명에 들어갑니다: book_작품명_(11~57)_<strong>도서번호</strong>-1_<strong>성우</strong>_YYMMDD<strong>작업자</strong>.xlsx · 나중에 바꿀 수 있습니다.</p>
+  </div>
+
   <label for="title">작품명 <span class="req">*</span></label>
   <input id="title" name="title" type="text" required maxlength="{{ TITLE_MAX_LENGTH }}"
          value="{{ form.title }}" placeholder="예) 달빛 아래의 검객">
@@ -28,4 +57,16 @@
     <button class="btn btn-primary" type="submit">등록</button>
   </div>
 </form>
+<script>
+  // 오디오북을 고르면 도서번호·성우·작업자 칸을 보여준다
+  (function () {
+    var box = document.querySelector("[data-audiobook-fields]");
+    function sync() {
+      var checked = document.querySelector("[data-type-radio]:checked");
+      box.classList.toggle("hidden", !checked || checked.value !== "audiobook");
+    }
+    document.querySelectorAll("[data-type-radio]").forEach(function (r) { r.addEventListener("change", sync); });
+    sync();
+  })();
+</script>
 {% endblock %}

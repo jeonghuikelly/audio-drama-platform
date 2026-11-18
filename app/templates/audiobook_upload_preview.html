@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}수정본 업로드 미리보기 - {{ project.title }}{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}/audiobook#parts">&larr; 오디오북 대본</a></p>
+<h1>수정본 업로드 미리보기 — {{ preview.index + 1 }}번 파일</h1>
+
+<section class="card">
+  <dl class="info">
+    <dt>교체할 파일</dt><dd>{{ preview.index + 1 }}번{% if preview.seq %} (순번 {{ preview.seq }}){% endif %} · {{ preview.part_title }} · 지금 {{ preview.old_lines }}행</dd>
+    <dt>올린 파일</dt><dd>{{ preview.filename }} · {{ preview.lines }}행</dd>
+    <dt>변경</dt><dd>수정 {{ preview.changed }}행 (읽을 내용 {{ preview.read_changed }}행) · 추가 {{ preview.added }}행 · 삭제 {{ preview.removed }}행</dd>
+    <dt>검토 표시</dt><dd>확인 완료 {{ preview.resolved }}행 · 사람이 새로 표시 {{ preview.user_marked }}행 · 남은 표시 {{ preview.remaining_flags }}행</dd>
+  </dl>
+  <p class="hint">내용을 고친 행과 노란 칠을 지운 행은 검토가 끝난 것으로 봅니다. 라인 번호는 적용할 때 다시 매깁니다.</p>
+
+  {% for w in preview.warnings %}<div class="alert alert-warn">{{ w }}</div>{% endfor %}
+  {% if not preview.has_changes %}<div class="alert alert-warn">지금 대본과 달라진 내용이 없습니다.</div>{% endif %}
+
+  {% if preview.examples %}
+  <h2>바뀐 행 (최대 {{ preview.examples|length }}건)</h2>
+  <div class="table-wrap">
+    <table class="table diff-table">
+      <thead><tr><th>라인</th><th>이전 (원본 / 읽을 내용)</th><th>업로드 (원본 / 읽을 내용)</th></tr></thead>
+      <tbody>{% for ex in preview.examples %}
+        <tr>
+          <td>{{ ex.no or "-" }}</td>
+          <td class="diff-old">{% if ex.old is not none %}{{ ex.old }}{% if ex.old_read != ex.old %}<br><span class="muted">읽기: {{ ex.old_read }}</span>{% endif %}{% else %}<span class="muted">(없음 — 추가된 행)</span>{% endif %}</td>
+          <td class="diff-new">{% if ex.new is not none %}{{ ex.new }}{% if ex.new_read != ex.new %}<br><span class="muted">읽기: {{ ex.new_read }}</span>{% endif %}{% else %}<span class="muted">(삭제)</span>{% endif %}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <div class="actions">
+    <form method="post" action="/projects/{{ project.id }}/audiobook/upload/cancel">
+      <button class="btn" type="submit">취소</button>
+    </form>
+    <form method="post" action="/projects/{{ project.id }}/audiobook/upload/apply"
+          onsubmit="return confirm('{{ preview.index + 1 }}번 파일 내용을 업로드한 파일로 바꿉니다. 지금 상태는 자동 백업됩니다. 적용할까요?');">
+      <button class="btn btn-primary" type="submit">적용</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

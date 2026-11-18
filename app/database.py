@@ -1,5 +1,7 @@
 """SQLite 데이터베이스 연결 설정."""
-from sqlalchemy import create_engine
+import logging
+
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app import config
@@ -24,6 +26,31 @@ def init_db() -> None:
     from app.models import bible_job, conversion, project, script_version  # noqa: F401  모델을 등록하기 위해 import
 
     Base.metadata.create_all(bind=engine)
+    _add_missing_columns()
+
+
+# 나중에 추가된 열: 기존 DB 에는 없으므로 시작할 때 추가한다. (기존 데이터는 그대로, 기본값으로 채움)
+_ADDED_COLUMNS = {
+    "projects": {
+        "project_type": "VARCHAR(20) NOT NULL DEFAULT 'drama'",
+        "book_number": "VARCHAR(20) NOT NULL DEFAULT ''",
+        "narrator": "VARCHAR(30) NOT NULL DEFAULT ''",
+        "worker": "VARCHAR(30) NOT NULL DEFAULT ''",
+    },
+}
+
+
+def _add_missing_columns() -> None:
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in _ADDED_COLUMNS.items():
+            if not insp.has_table(table):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    logging.getLogger(__name__).info("DB 열 추가: %s.%s", table, name)
 
 
 def get_db():
