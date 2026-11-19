@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% block title %}업로드 미리보기 - {{ project.title }}{% endblock %}
 {% block content %}
-<p><a href="/projects/{{ project.id }}/script">&larr; 대본 검증·수정</a></p>
-<h1>XLSX 업로드 미리보기</h1>
+{% set q = ("?" ~ work_qs) if work_qs else "" %}
+<p><a href="/projects/{{ project.id }}/script{{ q }}">&larr; 대본 검증·수정 (작업본 {{ work }})</a></p>
+<h1>XLSX 업로드 미리보기 — 작업본 {{ work }}</h1>
 
 <section class="card">
   <dl class="info">
@@ -48,11 +49,11 @@
   {% endif %}
 
   <div class="actions">
-    <form method="post" action="/projects/{{ project.id }}/script/upload/cancel">
+    <form method="post" action="/projects/{{ project.id }}/script/upload/cancel{{ q }}">
       <button class="btn" type="submit">취소</button>
     </form>
-    <form method="post" action="/projects/{{ project.id }}/script/upload/apply"
-          onsubmit="return confirm('업로드한 내용으로 작업본을 바꿉니다. 현재 상태는 자동 백업됩니다. 적용할까요?');">
+    <form method="post" action="/projects/{{ project.id }}/script/upload/apply{{ q }}"
+          onsubmit="return confirm('업로드한 내용으로 작업본 {{ work }}을 바꿉니다. 현재 상태는 자동 백업됩니다. 적용할까요?');">
       <button class="btn btn-primary" type="submit">적용</button>
     </form>
   </div>

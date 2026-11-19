@@ -25,6 +25,8 @@ class BibleJob(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 작품별 순번: 화면의 '생성 #1, #2 …'
+    work: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 생성 기준 작업본 번호
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=JOB_QUEUED)
     model: Mapped[str] = mapped_column(String(50), nullable=False)
     effort: Mapped[str] = mapped_column(String(10), nullable=False)

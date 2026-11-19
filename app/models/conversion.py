@@ -32,6 +32,12 @@ class ConversionJob(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
+    # 작품별 순번: 화면의 '변환 #1, #2 …' (id 는 모든 작품이 함께 쓰는 DB 번호라 화면에 쓰지 않음)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 결과를 넣는 작업본 번호 (이어서 변환: 고른 작업본 / 새로 변환: 새 번호)
+    work: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # 이 변환 결과로 만든 그 작업본의 버전 번호 (v{n}). 실패했거나 반영한 화가 없으면 None
+    script_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=JOB_QUEUED)
     model: Mapped[str] = mapped_column(String(50), nullable=False)
     effort: Mapped[str] = mapped_column(String(10), nullable=False)

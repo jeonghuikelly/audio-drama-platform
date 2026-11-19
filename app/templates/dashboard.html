@@ -5,33 +5,53 @@
   <a class="btn btn-primary" href="/projects/new">+ 신규 작품 등록</a>
 </div>
 
+{# 선택 삭제 결과 안내 #}
+{% if notice.deleted %}<div class="alert alert-success">작품 {{ notice.deleted }}개와 관련 정보를 모두 삭제했습니다.</div>{% endif %}
+{% if notice.busy %}<div class="alert alert-warn">AI 작업(대본 변환·인물표 생성)이 진행 중인 작품 {{ notice.busy }}개는 삭제하지 않았습니다.
+  작업이 끝나거나 중단된 뒤 다시 삭제해 주세요.</div>{% endif %}
+{% if notice.failed %}<div class="alert alert-error" role="alert">작품 {{ notice.failed }}개는 삭제하지 못했습니다.
+  원고 등 작품 파일이 다른 프로그램에서 열려 있으면 닫은 뒤 다시 시도해 주세요. (logs/app.log 참고)</div>{% endif %}
+{% if notice.missing %}<div class="alert alert-warn">선택한 작품 중 {{ notice.missing }}개는 이미 삭제되어 있었습니다.</div>{% endif %}
+{% if notice.none %}<div class="alert alert-error" role="alert">삭제할 작품을 선택해 주세요.</div>{% endif %}
+{% if notice.error %}<div class="alert alert-error" role="alert">삭제 중 오류가 발생했습니다. (logs/app.log 참고)</div>{% endif %}
+
 {% if projects %}
-<div class="table-wrap">
-  <table class="table">
-    <thead>
-      <tr>
-        <th>유형</th>
-        <th>작품명</th>
-        <th>원고 파일명</th>
-        <th>등록일</th>
-        <th>작업 상태</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for p in projects %}
-      <tr>
-        <td><span class="badge badge-type">{{ p.type_label }}</span></td>
-        <td><a href="/projects/{{ p.id }}">{{ p.title }}</a></td>
-        <td>{{ p.original_filename or "-" }}</td>
-        <td>{{ p.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
-        <td><span class="badge badge-{{ p.status }}">{{ p.status_label }}</span></td>
-        <td><a class="btn btn-small" href="/projects/{{ p.id }}">상세보기</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+<form method="post" action="/projects/delete" data-delete-form>
+  <div class="list-toolbar">
+    <button class="btn btn-small btn-danger" type="submit" data-delete-button disabled>선택 삭제</button>
+    <span class="hint">체크한 작품과 관련 정보(원고·대본·AI 변환 기록·인물표·오디오북 파일)를 모두 삭제합니다. 삭제하면 되돌릴 수 없습니다.</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th class="col-check"><input type="checkbox" data-check-all title="전체 선택" aria-label="전체 선택"></th>
+          <th>유형</th>
+          <th>작품명</th>
+          <th>원고 파일명</th>
+          <th>등록일</th>
+          <th>작업 상태</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in projects %}
+        <tr>
+          <td class="col-check"><input type="checkbox" name="project_ids" value="{{ p.id }}"
+                                       data-title="{{ p.title }}" aria-label="{{ p.title }} 선택"></td>
+          <td><span class="badge badge-type">{{ p.type_label }}</span></td>
+          <td><a href="/projects/{{ p.id }}">{{ p.title }}</a></td>
+          <td>{{ p.original_filename or "-" }}</td>
+          <td>{{ p.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+          <td><span class="badge badge-{{ p.status }}">{{ p.status_label }}</span></td>
+          <td><a class="btn btn-small" href="/projects/{{ p.id }}">상세보기</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</form>
+<script src="/static/js/dashboard.js"></script>
 {% else %}
 <div class="empty">
   <p>등록된 작품이 없습니다.</p>

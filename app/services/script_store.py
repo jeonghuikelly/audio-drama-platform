@@ -1,8 +1,10 @@
 """작업본 대본 저장소.
 
-작품마다 "작업본" 대본 1개를 JSON 파일로 관리한다.
-  data/uploads/{작품ID}/script/working.json      ← 현재 작업본
-  data/uploads/{작품ID}/script/versions/v{n}.json ← 버전 백업 (DB의 script_versions 에 목록 기록)
+작품마다 "작업본" 대본을 여러 개(작업본 1, 2 …) JSON 파일로 관리한다.
+AI 대본 변환을 '새 작업본으로' 하면 번호가 하나 늘고, 기존 작업본은 그대로 남는다.
+  data/uploads/{작품ID}/script/working.json        ← 작업본 1 (예전부터 쓰던 위치)
+  data/uploads/{작품ID}/script/versions/v{n}.json  ← 작업본 1 의 버전 (DB의 script_versions 에 목록 기록)
+  data/uploads/{작품ID}/script-2/ …                ← 작업본 2 (같은 구조)
 
 작업본을 바꾸는 경로: AI 변환 반영(화 단위 병합), 웹 편집 저장(화 단위), XLSX 재업로드(전체), 되돌리기(전체)
 """
@@ -144,83 +146,141 @@ def _similar(a: str, b: str) -> bool:
 
 
 # ---------------------------------------------------------------- 파일 입출력
+# 작업본 번호(work)별 폴더: 작업본 1 은 예전부터 쓰던 script/, 2 부터는 script-2/, script-3/ …
 
 
-def script_dir(project_id: int) -> Path:
-    return file_service.project_upload_dir(project_id) / "script"
+def script_dir(project_id: int, work: int = 1) -> Path:
+    name = "script" if work == 1 else f"script-{work}"
+    return file_service.project_upload_dir(project_id) / name
 
 
-def _working_path(project_id: int) -> Path:
-    return script_dir(project_id) / "working.json"
+def _working_path(project_id: int, work: int = 1) -> Path:
+    return script_dir(project_id, work) / "working.json"
 
 
-def load_working(project_id: int) -> WorkingScript | None:
-    path = _working_path(project_id)
+def list_works(project_id: int) -> list[int]:
+    """작업본 번호 목록. (작업본 파일이 있는 것만, 작은 번호부터)"""
+    base = file_service.project_upload_dir(project_id)
+    works = [1] if (base / "script" / "working.json").exists() else []
+    for path in base.glob("script-*/working.json"):
+        number = path.parent.name.removeprefix("script-")
+        if number.isdigit() and int(number) > 1:
+            works.append(int(number))
+    return sorted(works)
+
+
+def next_work(project_id: int) -> int:
+    """새 작업본 번호. (폴더가 이미 있는 번호는 건너뜀 — 남아 있던 파일이 섞이지 않게)"""
+    work = 1
+    while script_dir(project_id, work).exists():
+        work += 1
+    return work
+
+
+def load_working(project_id: int, work: int = 1) -> WorkingScript | None:
+    path = _working_path(project_id, work)
     if not path.exists():
         return None
     return WorkingScript.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
-def save_working(project_id: int, ws: WorkingScript) -> None:
+def save_working(project_id: int, ws: WorkingScript, work: int = 1) -> None:
     ws.updated_at = datetime.now().isoformat(timespec="seconds")
-    path = _working_path(project_id)
+    path = _working_path(project_id, work)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(ws.to_dict(), ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)  # 쓰는 도중 오류가 나도 기존 파일이 깨지지 않도록
 
 
-# ---------------------------------------------------------------- 버전
+# ---------------------------------------------------------------- 버전 (작업본마다 v1, v2 …)
 
 
-def create_version(db: Session, project_id: int, source: str, note: str = "") -> ScriptVersion | None:
+def create_version(db: Session, project_id: int, source: str, note: str = "", work: int = 1) -> ScriptVersion | None:
     """현재 작업본을 새 버전으로 보관."""
-    ws = load_working(project_id)
+    ws = load_working(project_id, work)
     if ws is None:
         return None
-    number = (db.scalar(select(func.max(ScriptVersion.version)).where(ScriptVersion.project_id == project_id)) or 0) + 1
+    number = (db.scalar(select(func.max(ScriptVersion.version)).where(
+        ScriptVersion.project_id == project_id, ScriptVersion.work == work)) or 0) + 1
     filename = f"v{number}.json"
-    vdir = script_dir(project_id) / "versions"
+    vdir = script_dir(project_id, work) / "versions"
     vdir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(_working_path(project_id), vdir / filename)
+    shutil.copyfile(_working_path(project_id, work), vdir / filename)
     s = summary(ws)
     version = ScriptVersion(
-        project_id=project_id, version=number, source=source, note=note[:500], filename=filename,
+        project_id=project_id, work=work, version=number, source=source, note=note[:500], filename=filename,
         episodes=s["episodes"], lines=s["lines"], review_needed=s["review_needed"],
     )
     db.add(version)
     db.commit()
     db.refresh(version)
-    logger.info("작업본 버전 저장: project=%s v%d (%s) %s", project_id, number, source, note)
+    logger.info("작업본 버전 저장: project=%s 작업본 %d v%d (%s) %s", project_id, work, number, source, note)
     return version
 
 
-def list_versions(db: Session, project_id: int, limit: int = 20) -> list[ScriptVersion]:
+def list_versions(db: Session, project_id: int, limit: int = 20, work: int = 1) -> list[ScriptVersion]:
     return list(db.scalars(
-        select(ScriptVersion).where(ScriptVersion.project_id == project_id)
+        select(ScriptVersion).where(ScriptVersion.project_id == project_id, ScriptVersion.work == work)
         .order_by(ScriptVersion.version.desc()).limit(limit)
     ))
 
 
-def restore_version(db: Session, project_id: int, version_id: int) -> ScriptVersion:
+def restore_version(db: Session, project_id: int, version_id: int, work: int = 1) -> ScriptVersion:
     version = db.get(ScriptVersion, version_id)
-    if version is None or version.project_id != project_id:
+    if version is None or version.project_id != project_id or version.work != work:
         raise ValueError("버전을 찾을 수 없습니다.")
-    path = script_dir(project_id) / "versions" / version.filename
+    path = script_dir(project_id, work) / "versions" / version.filename
     if not path.exists():
         raise ValueError("버전 파일이 없습니다.")
-    create_version(db, project_id, SOURCE_BACKUP, f"v{version.version} 되돌리기 직전 자동 백업")
+    create_version(db, project_id, SOURCE_BACKUP, f"v{version.version} 되돌리기 직전 자동 백업", work=work)
     restored = WorkingScript.from_dict(json.loads(path.read_text(encoding="utf-8")))
-    save_working(project_id, restored)
-    return create_version(db, project_id, SOURCE_RESTORE, f"v{version.version} 으로 되돌림")
+    save_working(project_id, restored, work)
+    return create_version(db, project_id, SOURCE_RESTORE, f"v{version.version} 으로 되돌림", work=work)
+
+
+def _content(path: Path) -> dict | None:
+    """비교용 작업본 내용 (저장 시각은 뺌)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    data.pop("updated_at", None)
+    return data
+
+
+def is_saved_as(project_id: int, version: ScriptVersion, work: int = 1) -> bool:
+    """지금 작업본 내용이 그 버전과 같은지. (다르면 그 버전 저장 이후 고친 내용이 있음)"""
+    current = _content(_working_path(project_id, work))
+    return current is not None and current == _content(script_dir(project_id, work) / "versions" / version.filename)
+
+
+def work_cards(db: Session, project_id: int, version_limit: int = 5) -> list[dict]:
+    """작품 상세 화면의 작업본 칸: 작업본마다 요약, 지금 내용이 어느 버전인지, 최근 버전."""
+    cards = []
+    for work in list_works(project_id):
+        ws = load_working(project_id, work)
+        if ws is None:
+            continue
+        versions = list_versions(db, project_id, limit=version_limit, work=work)
+        latest = versions[0] if versions else None
+        cards.append({
+            "work": work,
+            "summary": summary(ws),
+            "edited_titles": sorted(ws.edited_episodes),
+            "versions": versions,
+            "latest": latest,  # 마지막 버전
+            "modified": latest is None or not is_saved_as(project_id, latest, work),  # 그 뒤에 고쳤는지
+        })
+    return cards
 
 
 # ---------------------------------------------------------------- 작업본 변경
 
 
-def edited_overlap(project_id: int, titles: list[str]) -> list[str]:
+def edited_overlap(project_id: int, titles: list[str], work: int = 1) -> list[str]:
     """titles 중 사람이 수정한 화 (AI 재변환 시 덮어쓰기 경고용)."""
-    ws = load_working(project_id)
+    ws = load_working(project_id, work)
     if ws is None:
         return []
     return [t for t in titles if t in ws.edited_episodes]
@@ -233,13 +293,14 @@ def merge_ai_result(
     order_titles: list[str],
     characters: dict,
     note: str,
+    work: int = 1,
 ) -> ScriptVersion | None:
-    """AI 변환 결과를 화 단위로 작업본에 합친다. (같은 제목의 화는 교체)"""
+    """AI 변환 결과를 화 단위로 작업본에 합친다. (같은 제목의 화는 교체, 작업본이 없으면 새로 만듦)"""
     if not ai_script.episodes:
         return None
-    ws = load_working(project_id)
+    ws = load_working(project_id, work)
     if ws is not None and any(e.title in ws.edited_episodes for e in ai_script.episodes):
-        create_version(db, project_id, SOURCE_BACKUP, "수정한 화를 AI 결과로 덮어쓰기 직전 자동 백업")
+        create_version(db, project_id, SOURCE_BACKUP, "수정한 화를 AI 결과로 덮어쓰기 직전 자동 백업", work=work)
     if ws is None:
         ws = WorkingScript(script=Script(title=ai_script.title))
 
@@ -251,13 +312,13 @@ def merge_ai_result(
     ws.script.episodes = sorted(by_title.values(), key=lambda e: order.get(e.title, len(order)))
     for name, info in characters.items():
         ws.characters[name] = info
-    save_working(project_id, ws)
-    return create_version(db, project_id, SOURCE_AI, note)
+    save_working(project_id, ws, work)
+    return create_version(db, project_id, SOURCE_AI, note, work=work)
 
 
-def replace_episode(project_id: int, index: int, lines: list[ScriptLine]) -> WorkingScript:
+def replace_episode(project_id: int, index: int, lines: list[ScriptLine], work: int = 1) -> WorkingScript:
     """웹 편집 저장: 한 화의 행 전체를 교체."""
-    ws = load_working(project_id)
+    ws = load_working(project_id, work)
     if ws is None:
         raise ValueError("작업본이 없습니다.")
     if not 0 <= index < len(ws.script.episodes):
@@ -265,17 +326,17 @@ def replace_episode(project_id: int, index: int, lines: list[ScriptLine]) -> Wor
     episode = ws.script.episodes[index]
     episode.lines = lines
     ws.edited_episodes.add(episode.title)
-    save_working(project_id, ws)
-    logger.info("웹 편집 저장: project=%s 화=%r 행=%d", project_id, episode.title, len(lines))
+    save_working(project_id, ws, work)
+    logger.info("웹 편집 저장: project=%s 작업본 %d 화=%r 행=%d", project_id, work, episode.title, len(lines))
     return ws
 
 
-def rename_character(project_id: int, old: str, new: str) -> int:
+def rename_character(project_id: int, old: str, new: str, work: int = 1) -> int:
     """배역명 일괄 변경. 바뀐 행 수를 돌려준다."""
     old, new = old.strip().rstrip("?"), new.strip().rstrip("?")
     if not old or not new:
         raise ValueError("바꿀 배역명과 새 배역명을 모두 입력해 주세요.")
-    ws = load_working(project_id)
+    ws = load_working(project_id, work)
     if ws is None:
         raise ValueError("작업본이 없습니다.")
     count = 0
@@ -291,19 +352,20 @@ def rename_character(project_id: int, old: str, new: str) -> int:
     if old in ws.characters:
         ws.characters.setdefault(new, ws.characters.pop(old))
     if count:
-        save_working(project_id, ws)
-    logger.info("배역 일괄 변경: project=%s %r → %r (%d행)", project_id, old, new, count)
+        save_working(project_id, ws, work)
+    logger.info("배역 일괄 변경: project=%s 작업본 %d %r → %r (%d행)", project_id, work, old, new, count)
     return count
 
 
-def replace_all(db: Session, project_id: int, script: Script, source: str, note: str) -> ScriptVersion | None:
+def replace_all(db: Session, project_id: int, script: Script, source: str, note: str,
+                work: int = 1) -> ScriptVersion | None:
     """XLSX 업로드 반영: 작업본 전체 교체 (직전 상태는 자동 백업)."""
-    ws = load_working(project_id)
+    ws = load_working(project_id, work)
     if ws is not None:
-        create_version(db, project_id, SOURCE_BACKUP, "XLSX 업로드 반영 직전 자동 백업")
+        create_version(db, project_id, SOURCE_BACKUP, "XLSX 업로드 반영 직전 자동 백업", work=work)
         characters, edited = ws.characters, set(ws.edited_episodes)
     else:
         characters, edited = {}, set()
     edited |= {e.title for e in script.episodes}
-    save_working(project_id, WorkingScript(script=script, edited_episodes=edited, characters=characters))
-    return create_version(db, project_id, source, note)
+    save_working(project_id, WorkingScript(script=script, edited_episodes=edited, characters=characters), work)
+    return create_version(db, project_id, source, note, work=work)

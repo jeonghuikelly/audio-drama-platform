@@ -21,6 +21,8 @@ from app.models.conversion import (
     JOB_RUNNING,
     ConversionJob,
 )
+from app.models.script import Script
+from app.models.script_version import SOURCE_AI, ScriptVersion
 from app.models.project import (
     STATUS_CONVERT_FAILED,
     STATUS_CONVERTED,
@@ -28,7 +30,16 @@ from app.models.project import (
     STATUS_UPLOADED,
     Project,
 )
-from app.services import ai_converter, llm, draft_builder, file_service, script_service, script_store, xlsx_writer
+from app.services import (
+    ai_converter,
+    draft_builder,
+    file_service,
+    job_numbering,
+    llm,
+    script_service,
+    script_store,
+    xlsx_writer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +68,71 @@ def latest_completed_job(db: Session, project_id: int) -> ConversionJob | None:
     ).first()
 
 
+# AI 변환으로 만든 버전의 메모: "AI 변환 #3 (1. E급 헌터)", "AI 변환 #3 결과 반영 (…)" 등
+_AI_NOTE = re.compile(r"^AI 변환 #(\d+)")
+
+
+def version_links(db: Session, project_id: int) -> tuple[dict[int, dict[int, int]], dict[int, list[tuple[int, int]]]]:
+    """작업본 버전 ↔ 변환 순번 연결. (AI 변환 버전 메모의 'AI 변환 #N' 으로 찾음 → 나중에 반영한 것도 포함)
+
+    반환: (작업본 → {버전 → 변환 순번}, 변환 순번 → [(작업본, 버전), …])
+    예: ({1: {5: 3}}, {3: [(1, 5), (2, 1)]}) = 변환 #3 결과가 작업본 1 의 v5, 작업본 2 의 v1 에 들어감
+    """
+    by_work: dict[int, dict[int, int]] = {}
+    by_job: dict[int, list[tuple[int, int]]] = {}
+    rows = db.execute(
+        select(ScriptVersion.work, ScriptVersion.version, ScriptVersion.note)
+        .where(ScriptVersion.project_id == project_id, ScriptVersion.source == SOURCE_AI)
+        .order_by(ScriptVersion.work, ScriptVersion.version)
+    )
+    for work, version, note in rows:
+        match = _AI_NOTE.match(note or "")
+        if match:
+            seq = int(match.group(1))
+            by_work.setdefault(work, {})[version] = seq
+            by_job.setdefault(seq, []).append((work, version))
+    return by_work, by_job
+
+
+def list_jobs(db: Session, project_id: int, limit: int = 50) -> list[ConversionJob]:
+    """이 작품의 변환 기록 (최근 것부터)."""
+    return list(db.scalars(
+        select(ConversionJob).where(ConversionJob.project_id == project_id)
+        .order_by(ConversionJob.id.desc()).limit(limit)
+    ))
+
+
+def has_result(project_id: int, job: ConversionJob) -> bool:
+    """작업본에 반영할 수 있는 결과가 있는지. (끝났고, 결과 파일에 화가 1개 이상)"""
+    if job.is_active or not job.result_filename or not (conversion_dir(project_id) / job.result_filename).exists():
+        return False
+    return job_summary(job).get("episodes", 1) > 0
+
+
+TARGET_NEW = "new"  # 변환 대상: 새 작업본
+
+
+def resolve_target(project_id: int, target: str | None) -> tuple[int, bool]:
+    """변환 결과를 넣을 작업본 번호와 새 작업본인지.
+
+    target: "new" = 새 작업본 / "2" = 작업본 2 에 이어서 / 비어 있으면 마지막 작업본에 이어서 (없으면 작업본 1 새로)
+    """
+    works = script_store.list_works(project_id)
+    target = (target or "").strip()
+    if target == TARGET_NEW or not works:
+        return script_store.next_work(project_id), True
+    if not target:
+        return works[-1], False
+    if not target.isdigit() or int(target) not in works:
+        raise ConversionStartError("이어서 변환할 작업본을 찾을 수 없습니다. 작품 상세 화면을 새로고침해 주세요.")
+    return int(target), False
+
+
 def start_conversion(
-    db: Session, project: Project, episode_from: int, episode_to: int, confirm_overwrite: bool = False
+    db: Session, project: Project, episode_from: int, episode_to: int, confirm_overwrite: bool = False,
+    target: str | None = None,
 ) -> ConversionJob:
+    """AI 대본 변환 시작. target 은 resolve_target 참고 (새 작업본으로 / 고른 작업본에 이어서)."""
     problem = llm.problem()
     if problem:
         raise ConversionStartError(problem)
@@ -74,16 +147,20 @@ def start_conversion(
     bible_job = bible_service.latest_job(db, project.id)
     if bible_job is not None and bible_job.is_active:
         raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 변환해 주세요.")
+    work, is_new = resolve_target(project.id, target)
     titles = [e.title for e in manuscript.episodes[episode_from - 1:episode_to]]
-    edited = script_store.edited_overlap(project.id, titles)
+    edited = [] if is_new else script_store.edited_overlap(project.id, titles, work)
     if edited and not confirm_overwrite:
         raise ConversionStartError(
-            f"직접 수정한 화가 변환 범위에 있습니다: {', '.join(edited)}. "
-            "덮어쓰려면 '수정한 화 덮어쓰기'에 체크해 주세요. (이전 내용은 자동 백업됩니다)"
+            f"작업본 {work}에서 직접 수정한 화가 변환 범위에 있습니다: {', '.join(edited)}. "
+            "덮어쓰려면 '수정한 화 덮어쓰기'에 체크해 주세요. (이전 내용은 자동 백업됩니다) "
+            "기존 작업본을 그대로 두려면 '새 작업본으로'를 고르세요."
         )
 
     job = ConversionJob(
         project_id=project.id,
+        seq=job_numbering.next_seq(db, ConversionJob, project.id),
+        work=work,
         status=JOB_QUEUED,
         model=llm.job_model_label(),
         effort=config.ai_effort()[:10],
@@ -94,10 +171,58 @@ def start_conversion(
     project.status = STATUS_CONVERTING
     db.commit()
     db.refresh(job)
-    logger.info("AI 변환 시작: project=%s job=%s 범위=%d~%d화 model=%s effort=%s",
-                project.id, job.id, episode_from, episode_to, job.model, job.effort)
+    logger.info("AI 변환 시작: project=%s 변환 #%s (job=%s) → 작업본 %s%s 범위=%d~%d화 model=%s effort=%s",
+                project.id, job.seq, job.id, work, " (새로)" if is_new else " (이어서)", episode_from, episode_to,
+                job.model, job.effort)
     launch(job.id)
     return job
+
+
+def apply_result(db: Session, project: Project, seq: int, target: str | None,
+                 confirm_overwrite: bool = False) -> ScriptVersion:
+    """끝난 변환(변환 #seq)의 결과를 고른 작업본에 반영한다. target 은 resolve_target 참고 (새 작업본으로도 가능)
+
+    변환할 때 자동으로 넣은 곳과 다른 작업본에 넣거나, 같은 결과를 다시 넣을 때 쓴다. AI 를 다시 부르지 않는다.
+    """
+    job = db.scalars(select(ConversionJob).where(ConversionJob.project_id == project.id,
+                                                 ConversionJob.seq == seq)).first()
+    if job is None:
+        raise ConversionStartError("변환 기록을 찾을 수 없습니다.")
+    active = latest_job(db, project.id)
+    if active is not None and active.is_active:
+        raise ConversionStartError("AI 변환이 진행 중입니다. 변환이 끝난 뒤 반영해 주세요.")
+    from app.services import bible_service  # 순환 import 방지
+    bible_job = bible_service.latest_job(db, project.id)
+    if bible_job is not None and bible_job.is_active:
+        raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 반영해 주세요.")
+    if not has_result(project.id, job):
+        raise ConversionStartError(f"변환 #{seq} 에는 반영할 결과가 없습니다. (실패했거나 반영할 화가 없음)")
+
+    payload = json.loads((conversion_dir(project.id) / job.result_filename).read_text(encoding="utf-8"))
+    script = Script.from_dict(payload["script"])
+    titles = [e.title for e in script.episodes]
+    if not titles:
+        raise ConversionStartError(f"변환 #{seq} 에는 반영할 화가 없습니다.")
+    work, is_new = resolve_target(project.id, target)
+    edited = [] if is_new else script_store.edited_overlap(project.id, titles, work)
+    if edited and not confirm_overwrite:
+        raise ConversionStartError(
+            f"작업본 {work}에서 직접 수정한 화가 변환 #{seq} 결과에 있습니다: {', '.join(edited)}. "
+            "덮어쓰려면 '수정한 화 덮어쓰기'에 체크해 주세요. (이전 내용은 자동 백업됩니다)"
+        )
+    try:
+        order = [e.title for e in script_service.analyze(project).episodes]
+    except Exception:
+        order = titles
+    version = script_store.merge_ai_result(
+        db, project.id, script, order, payload.get("characters", {}),
+        note=f"AI 변환 #{seq} 결과 반영 ({', '.join(titles)})", work=work,
+    )
+    project.status = STATUS_CONVERTED
+    db.commit()
+    logger.info("변환 결과 반영: project=%s 변환 #%s (job=%s) → 작업본 %s%s v%s",
+                project.id, seq, job.id, work, " (새로)" if is_new else "", version.version)
+    return version
 
 
 def launch(job_id: int) -> None:
@@ -144,11 +269,14 @@ def run_job(job_id: int) -> None:
 
         _save_result_file(project.id, job, result)
         if result.script.episodes:
-            script_store.merge_ai_result(
+            version = script_store.merge_ai_result(
                 db, project.id, result.script, order_titles, result.registry.characters,
-                note=f"AI 변환 작업 #{job.id} ({', '.join(e.title for e in result.script.episodes)})"
+                note=f"AI 변환 #{job.seq} ({', '.join(e.title for e in result.script.episodes)})"
                      + (" — 중단 전까지" if cancelled else ""),
+                work=job.work,
             )
+            if version is not None:
+                job.script_version = version.version  # 변환 #N → 작업본 W · vM
         _store_usage(job, result.usage)
         job.summary = json.dumps(result.stats, ensure_ascii=False)
         job.finished_at = datetime.now()
@@ -159,10 +287,11 @@ def run_job(job_id: int) -> None:
             job.status = JOB_COMPLETED
             job.done_chunks = job.total_chunks
             job.current_label = "완료"
-        project.status = STATUS_CONVERTED if script_store.load_working(project.id) else STATUS_UPLOADED
+        project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_UPLOADED
         db.commit()
-        logger.info("AI 변환 %s: project=%s job=%s 비용≈$%.3f 통계=%s", "중단" if cancelled else "완료",
-                    project.id, job.id, job.cost_usd, result.stats)
+        logger.info("AI 변환 %s: project=%s 변환 #%s (job=%s) → 작업본 %s v%s 비용≈$%.3f 통계=%s",
+                    "중단" if cancelled else "완료", project.id, job.seq, job.id, job.work, job.script_version or "-",
+                    job.cost_usd, result.stats)
     except Exception as exc:
         db.rollback()
         message = str(exc) if isinstance(exc, (ai_converter.ConversionError,)) else "변환 중 오류가 발생했습니다. (logs/app.log 참고)"
@@ -216,7 +345,7 @@ def _mark_failed(db: Session, job_id: int, message: str) -> None:
     job.finished_at = datetime.now()
     project = db.get(Project, job.project_id)
     if project is not None:
-        project.status = STATUS_CONVERTED if script_store.load_working(project.id) else STATUS_CONVERT_FAILED
+        project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_CONVERT_FAILED
     db.commit()
 
 
@@ -238,7 +367,7 @@ def migrate_legacy_results() -> None:
     db = SessionLocal()
     try:
         for project in db.scalars(select(Project)).all():
-            if script_store.load_working(project.id) is not None:
+            if script_store.list_works(project.id):
                 continue
             job = latest_completed_job(db, project.id)
             if job is None or not job.result_filename:
@@ -246,32 +375,35 @@ def migrate_legacy_results() -> None:
             path = conversion_dir(project.id) / job.result_filename
             if not path.exists():
                 continue
-            from app.models.script import Script
             payload = json.loads(path.read_text(encoding="utf-8"))
             script = Script.from_dict(payload["script"])
             try:
                 order = [e.title for e in script_service.analyze(project).episodes]
             except Exception:
                 order = [e.title for e in script.episodes]
-            script_store.merge_ai_result(db, project.id, script, order, payload.get("characters", {}),
-                                         note=f"AI 변환 작업 #{job.id} 결과 (이전 버전에서 이관)")
-            logger.info("이전 변환 결과를 작업본으로 이관: project=%s job=%s", project.id, job.id)
+            version = script_store.merge_ai_result(db, project.id, script, order, payload.get("characters", {}),
+                                                   note=f"AI 변환 #{job.seq} 결과 (이전 버전에서 이관)", work=job.work)
+            if version is not None:
+                job.script_version = version.version
+                db.commit()
+            logger.info("이전 변환 결과를 작업본으로 이관: project=%s 변환 #%s (job=%s)", project.id, job.seq, job.id)
     except Exception:
         logger.exception("이전 변환 결과 이관 중 오류")
     finally:
         db.close()
 
 
-def build_working_xlsx(project: Project) -> tuple[BytesIO, str]:
-    """현재 작업본을 템플릿 서식의 XLSX로."""
-    ws = script_store.load_working(project.id)
+def build_working_xlsx(project: Project, work: int = 1) -> tuple[BytesIO, str]:
+    """작업본을 템플릿 서식의 XLSX로. (작업본 2부터는 파일명에 작업본 번호를 넣음)"""
+    ws = script_store.load_working(project.id, work)
     if ws is None:
         raise FileNotFoundError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
     script = ws.script
     script.title = project.title
     data = xlsx_writer.write_script(script)
     title = _UNSAFE_FILENAME.sub("_", project.title).strip() or f"작품{project.id}"
-    return data, f"{title} SCver1_{datetime.now():%y%m%d}.xlsx"
+    work_label = f" 작업본{work}" if work > 1 else ""
+    return data, f"{title}{work_label} SCver1_{datetime.now():%y%m%d}.xlsx"
 
 
 def job_summary(job: ConversionJob | None) -> dict:

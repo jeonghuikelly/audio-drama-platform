@@ -41,8 +41,8 @@ class UploadPreview:
         return bool(self.changed or self.added or self.removed or self.episodes_added or self.episodes_removed)
 
 
-def _pending_path(project_id: int):
-    return script_store.script_dir(project_id) / "pending_upload.json"
+def _pending_path(project_id: int, work: int = 1):
+    return script_store.script_dir(project_id, work) / "pending_upload.json"
 
 
 def _signature(line: ScriptLine) -> tuple:
@@ -58,7 +58,7 @@ def _row_view(line: ScriptLine | None) -> dict | None:
             "text": line.display_text()[:150], "note": line.note[:80]}
 
 
-def read_upload(project_id: int, filename: str | None, data: bytes) -> UploadPreview:
+def read_upload(project_id: int, filename: str | None, data: bytes, work: int = 1) -> UploadPreview:
     """업로드 파일을 읽어 대기 파일로 저장하고 미리보기를 만든다."""
     if not filename or not filename.strip().lower().endswith(".xlsx"):
         raise UploadError("XLSX 파일(.xlsx)만 업로드할 수 있습니다.")
@@ -73,15 +73,15 @@ def read_upload(project_id: int, filename: str | None, data: bytes) -> UploadPre
     except xlsx_reader.XlsxImportError as exc:
         raise UploadError(str(exc)) from exc
 
-    working = script_store.load_working(project_id)
+    working = script_store.load_working(project_id, work)
     preview = build_preview(working.script if working else Script(title=""), script, name)
 
-    path = _pending_path(project_id)
+    path = _pending_path(project_id, work)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"filename": preview.filename, "script": script.to_dict()}, ensure_ascii=False),
                     encoding="utf-8")
-    logger.info("XLSX 업로드 미리보기: project=%s file=%s 변경=%d 추가=%d 삭제=%d",
-                project_id, preview.filename, preview.changed, preview.added, preview.removed)
+    logger.info("XLSX 업로드 미리보기: project=%s 작업본 %d file=%s 변경=%d 추가=%d 삭제=%d",
+                project_id, work, preview.filename, preview.changed, preview.added, preview.removed)
     return preview
 
 
@@ -130,21 +130,22 @@ def _example(p: UploadPreview, title: str, line_no: int | None, old: ScriptLine 
         p.examples.append({"episode": title, "line": line_no, "old": _row_view(old), "new": _row_view(new)})
 
 
-def has_pending(project_id: int) -> bool:
-    return _pending_path(project_id).exists()
+def has_pending(project_id: int, work: int = 1) -> bool:
+    return _pending_path(project_id, work).exists()
 
 
-def apply_pending(db: Session, project_id: int):
-    path = _pending_path(project_id)
+def apply_pending(db: Session, project_id: int, work: int = 1):
+    path = _pending_path(project_id, work)
     if not path.exists():
         raise UploadError("적용할 업로드 파일이 없습니다. 다시 업로드해 주세요.")
     payload = json.loads(path.read_text(encoding="utf-8"))
     script = Script.from_dict(payload["script"])
-    version = script_store.replace_all(db, project_id, script, SOURCE_UPLOAD, f"XLSX 업로드: {payload['filename']}")
+    version = script_store.replace_all(db, project_id, script, SOURCE_UPLOAD, f"XLSX 업로드: {payload['filename']}",
+                                       work=work)
     path.unlink(missing_ok=True)
-    logger.info("XLSX 업로드 적용: project=%s file=%s", project_id, payload["filename"])
+    logger.info("XLSX 업로드 적용: project=%s 작업본 %d file=%s", project_id, work, payload["filename"])
     return version
 
 
-def discard_pending(project_id: int) -> None:
-    _pending_path(project_id).unlink(missing_ok=True)
+def discard_pending(project_id: int, work: int = 1) -> None:
+    _pending_path(project_id, work).unlink(missing_ok=True)

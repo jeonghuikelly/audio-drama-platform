@@ -322,5 +322,14 @@ def test_legacy_result_migrated(client):
     db.add(ConversionJob(project_id=pid, status=JOB_COMPLETED, model="m", effort="medium", result_filename="job1.json"))
     db.commit()
     db.close()
+    from app.models.script_version import ScriptVersion
+    from app.services import job_numbering
+    job_numbering.number_existing_jobs()  # 서버 시작 순서와 같게: 순번 먼저
     conversion_service.migrate_legacy_results()
     assert script_store.load_working(pid) is not None
+    db = SessionLocal()
+    job = db.query(ConversionJob).filter_by(project_id=pid).one()
+    version = db.query(ScriptVersion).filter_by(project_id=pid).one()
+    db.close()
+    assert (job.seq, job.script_version) == (1, version.version)  # 변환 #1 → 작업본 v1
+    assert version.note == "AI 변환 #1 결과 (이전 버전에서 이관)"

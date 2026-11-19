@@ -1,6 +1,6 @@
-"""작품 관련 화면(대시보드, 등록, 상세) 라우터."""
+"""작품 관련 화면(대시보드·선택 삭제, 등록, 상세) 라우터."""
 import logging
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
@@ -41,7 +41,40 @@ templates.env.filters["filesize"] = _format_size
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
     projects = project_service.list_projects(db)
-    return templates.TemplateResponse(request, "dashboard.html", {"projects": projects})
+    return templates.TemplateResponse(request, "dashboard.html",
+                                      {"projects": projects, "notice": _delete_notice(request)})
+
+
+def _delete_notice(request: Request) -> dict:
+    """삭제 결과 안내. (삭제 후 목록 주소의 ?deleted=2&busy=1 … 로 전달)"""
+    notice = {}
+    for key in ("deleted", "busy", "failed", "missing"):
+        try:
+            notice[key] = max(0, int(request.query_params.get(key, "0")))
+        except ValueError:
+            notice[key] = 0
+    notice["none"] = request.query_params.get("none") == "1"
+    notice["error"] = request.query_params.get("error") == "1"
+    return notice
+
+
+@router.post("/projects/delete")
+def delete_projects(project_ids: list[int] = Form(default=[]), db: Session = Depends(get_db)):
+    """작품 목록에서 체크한 작품과 관련 정보를 모두 삭제한다.
+
+    결과는 목록으로 돌아가서 보여준다. (새로고침해도 삭제 요청이 다시 가지 않도록 이동)
+    """
+    if not project_ids:
+        return RedirectResponse(url="/?none=1", status_code=303)
+    try:
+        result = project_service.delete_projects(db, project_ids)
+    except Exception:
+        logger.exception("작품 삭제 중 오류: ids=%s", project_ids)
+        return RedirectResponse(url="/?error=1", status_code=303)
+    counts = {"deleted": len(result.deleted), "busy": len(result.busy),
+              "failed": len(result.failed), "missing": result.missing}
+    query = urlencode({k: v for k, v in counts.items() if v})
+    return RedirectResponse(url=f"/?{query}", status_code=303)
 
 
 @router.get("/projects/new", response_class=HTMLResponse)
@@ -124,11 +157,15 @@ def _render_detail(
 ):
     analysis, analysis_error = _analyze_safely(project)
     job = None
-    versions = []
+    version_jobs, job_versions = {}, {}
+    works, jobs = [], []
     if db is not None:
         job = conversion_service.latest_job(db, project.id)
-        versions = script_store.list_versions(db, project.id, limit=5)
-    working = script_store.load_working(project.id)
+        version_jobs, job_versions = conversion_service.version_links(db, project.id)
+        works = script_store.work_cards(db, project.id)
+        jobs = [{"job": j, "stats": conversion_service.job_summary(j), "applied": job_versions.get(j.seq, []),
+                 "can_apply": conversion_service.has_result(project.id, j)}
+                for j in conversion_service.list_jobs(db, project.id)]
     from app.services import audiobook_service, bible_service  # 순환 import 방지
     audiobook = None
     audiobook_error = None
@@ -164,9 +201,13 @@ def _render_detail(
             "audiobook_error": audiobook_error,
             "job": job,
             "job_summary": conversion_service.job_summary(job),
-            "working": script_store.summary(working) if working else None,
-            "edited_titles": sorted(working.edited_episodes) if working else [],
-            "versions": versions,
+            "works": works,  # 작업본마다: 요약, 지금 내용이 어느 버전인지, 최근 버전 (script_store.work_cards)
+            "work_numbers": [c["work"] for c in works],
+            "edited_works": [c for c in works if c["edited_titles"]],  # 직접 수정한 화가 있는 작업본
+            "next_work": script_store.next_work(project.id),
+            "version_jobs": version_jobs,  # 작업본 번호 → {버전 번호 → 그 버전을 만든 변환 순번}
+            "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영된 작업본·버전, 반영 가능 여부
+            "applied": _applied_message(request),
             "bible": bible_service.bible_summary(bible_service.load_bible(project.id)),
             "bible_job": bible_job,
             "bible_job_summary": bible_service.job_summary(bible_job),
@@ -178,10 +219,18 @@ def _render_detail(
     )
 
 
+def _applied_message(request: Request) -> str:
+    """반영 후 안내 (?applied=3&work=2&v=1 → '변환 #3 결과를 작업본 2 · v1 에 반영했습니다.')"""
+    q = request.query_params
+    if not all(q.get(k, "").isdigit() for k in ("applied", "work", "v")):
+        return ""
+    return f"변환 #{q['applied']} 결과를 작업본 {q['work']} · v{q['v']} 에 반영했습니다."
+
+
 def _type_locked(project, db: Session | None) -> bool:
     """대본 작업을 이미 시작했으면 유형을 바꿀 수 없다."""
     from app.services import audiobook_service
-    if audiobook_service.book_path(project.id).exists() or script_store.load_working(project.id) is not None:
+    if audiobook_service.book_path(project.id).exists() or script_store.list_works(project.id):
         return True
     return db is not None and conversion_service.latest_job(db, project.id) is not None
 
@@ -193,6 +242,7 @@ def start_conversion(
     episode_from: int = Form(1),
     episode_to: int = Form(1),
     confirm_overwrite: str = Form(""),
+    target: str = Form(""),  # "new" = 새 작업본으로, "2" = 작업본 2 에 이어서 (비우면 마지막 작업본에 이어서)
     db: Session = Depends(get_db),
 ):
     project = project_service.get_project(db, project_id)
@@ -202,7 +252,7 @@ def start_conversion(
         )
     try:
         conversion_service.start_conversion(db, project, episode_from, episode_to,
-                                            confirm_overwrite=confirm_overwrite == "1")
+                                            confirm_overwrite=confirm_overwrite == "1", target=target)
     except (ConversionStartError, ManuscriptParseError) as exc:
         logger.warning("AI 변환 시작 실패: project=%s: %s", project_id, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
@@ -211,6 +261,33 @@ def start_conversion(
         return _render_detail(request, project, db=db, error="변환을 시작하지 못했습니다. (logs/app.log 참고)",
                               status_code=500)
     return RedirectResponse(url=f"/projects/{project_id}#ai-convert", status_code=303)
+
+
+@router.post("/projects/{project_id}/convert/{seq}/apply", response_class=HTMLResponse)
+def apply_conversion(
+    project_id: int,
+    seq: int,
+    request: Request,
+    target: str = Form(""),  # "new" = 새 작업본으로, "2" = 작업본 2 에
+    confirm_overwrite: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """끝난 변환의 결과를 고른 작업본에 반영 (AI 를 다시 부르지 않음)."""
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    try:
+        version = conversion_service.apply_result(db, project, seq, target, confirm_overwrite=confirm_overwrite == "1")
+    except ConversionStartError as exc:
+        logger.warning("변환 결과 반영 실패: project=%s 변환 #%s: %s", project_id, seq, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    except Exception:
+        logger.exception("변환 결과 반영 중 오류: project=%s 변환 #%s", project_id, seq)
+        return _render_detail(request, project, db=db, error="반영하지 못했습니다. (logs/app.log 참고)", status_code=500)
+    return RedirectResponse(url=f"/projects/{project_id}?applied={seq}&work={version.work}&v={version.version}#working-script",
+                            status_code=303)
 
 
 @router.post("/projects/{project_id}/convert/cancel", response_class=HTMLResponse)

@@ -1,13 +1,16 @@
-"""작품(Project) 생성 및 조회 로직."""
+"""작품(Project) 생성·조회·수정·삭제 로직."""
 import logging
+import re
+from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app import config
-import re
-
+from app.models.bible_job import BibleJob
+from app.models.conversion import JOB_CANCELLING, JOB_QUEUED, JOB_RUNNING, ConversionJob
 from app.models.project import STATUS_REGISTERED, STATUS_UPLOADED, TYPE_LABELS, TYPE_DRAMA, Project
+from app.models.script_version import ScriptVersion
 from app.services import file_service
 
 logger = logging.getLogger(__name__)
@@ -170,3 +173,71 @@ def attach_manuscript(db: Session, project: Project, file_obj, original_filename
     db.refresh(project)
     logger.info("원고 추가: id=%s, file=%s", project.id, safe_name)
     return project
+
+
+# ---------------------------------------------------------------- 작품 삭제
+
+_ACTIVE_JOB = (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
+
+
+@dataclass
+class DeleteResult:
+    deleted: list[str] = field(default_factory=list)  # 삭제한 작품명
+    busy: list[str] = field(default_factory=list)  # AI 작업 중이라 남긴 작품명
+    failed: list[str] = field(default_factory=list)  # 파일을 옮기지 못해 남긴 작품명
+    missing: int = 0  # 이미 없는 작품 수
+
+
+def has_active_job(db: Session, project_id: int) -> bool:
+    """AI 변환 또는 인물표 생성이 진행 중인지 (백그라운드 작업이 폴더와 DB 에 쓰는 중)."""
+    for model in (ConversionJob, BibleJob):
+        found = db.scalar(select(model.id).where(model.project_id == project_id, model.status.in_(_ACTIVE_JOB)))
+        if found is not None:
+            return True
+    return False
+
+
+def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
+    """선택한 작품과 관련 정보를 모두 완전히 삭제한다. (되돌릴 수 없음)
+
+    - DB: 작품, AI 변환 기록, 인물표 생성 기록, 대본 버전 목록
+    - 파일: data/uploads/{작품ID}/ 전체 (원고, 작업본·버전, 변환 결과·캐시, 인물표, 오디오북 파일, 백업)
+    작품마다 따로 처리하고, 삭제하지 못한 작품은 그대로 남는다.
+    """
+    result = DeleteResult()
+    for project_id in dict.fromkeys(project_ids):  # 중복 제거 (순서 유지)
+        project = db.get(Project, project_id)
+        if project is None:
+            result.missing += 1
+            continue
+        title = project.title
+        if has_active_job(db, project_id):
+            result.busy.append(title)
+            continue
+        # 1) 폴더를 한 번에 옮긴다. 실패하면 아무것도 바뀌지 않는다.
+        try:
+            moved = file_service.detach_project_dir(project_id)
+        except OSError:
+            logger.exception("작품 삭제 실패 (폴더를 옮기지 못함): id=%s, title=%r", project_id, title)
+            result.failed.append(title)
+            continue
+        # 2) DB 기록 삭제. 실패하면 폴더를 되돌려 작품을 원래대로 둔다.
+        try:
+            for model in (ConversionJob, BibleJob, ScriptVersion):
+                db.execute(delete(model).where(model.project_id == project_id))
+            db.delete(project)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("작품 삭제 실패 (DB): id=%s, title=%r", project_id, title)
+            try:
+                file_service.restore_project_dir(project_id, moved)
+            except OSError:
+                logger.exception("작품 폴더를 되돌리지 못했습니다: %s → id=%s", moved, project_id)
+            result.failed.append(title)
+            continue
+        # 3) 옮겨 둔 폴더를 지운다.
+        file_service.purge_dir(moved)
+        logger.info("작품 삭제: id=%s, title=%r", project_id, title)
+        result.deleted.append(title)
+    return result

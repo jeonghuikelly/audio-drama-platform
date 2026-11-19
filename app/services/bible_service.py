@@ -23,7 +23,16 @@ from app.models.conversion import (
     JOB_RUNNING,
 )
 from app.models.project import Project
-from app.services import llm, bible_generator, bible_xlsx, conversion_service, file_service, script_service, script_store
+from app.services import (
+    bible_generator,
+    bible_xlsx,
+    conversion_service,
+    file_service,
+    job_numbering,
+    llm,
+    script_service,
+    script_store,
+)
 from app.services.ai_converter import Usage
 
 logger = logging.getLogger(__name__)
@@ -92,12 +101,19 @@ def latest_job(db: Session, project_id: int) -> BibleJob | None:
     return db.scalars(select(BibleJob).where(BibleJob.project_id == project_id).order_by(BibleJob.id.desc())).first()
 
 
-def start_generation(db: Session, project: Project, confirm_overwrite: bool = False) -> BibleJob:
+def start_generation(db: Session, project: Project, confirm_overwrite: bool = False,
+                     work: int | None = None) -> BibleJob:
+    """인물표·장소표 생성 시작. work: 기준 작업본 번호 (없으면 마지막 작업본)"""
     problem = llm.problem()
     if problem:
         raise BibleStartError(problem)
-    if script_store.load_working(project.id) is None:
+    works = script_store.list_works(project.id)
+    if not works:
         raise BibleStartError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
+    if work is None:
+        work = works[-1]
+    elif work not in works:
+        raise BibleStartError("고른 작업본을 찾을 수 없습니다. 작품 상세 화면을 새로고침해 주세요.")
     script_service.analyze(project)  # 원고가 없으면 ManuscriptParseError
     active = latest_job(db, project.id)
     if active is not None and active.is_active:
@@ -108,11 +124,12 @@ def start_generation(db: Session, project: Project, confirm_overwrite: bool = Fa
     if load_bible(project.id) is not None and not confirm_overwrite:
         raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 백업)'에 체크해 주세요.")
 
-    job = BibleJob(project_id=project.id, status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
+    job = BibleJob(project_id=project.id, seq=job_numbering.next_seq(db, BibleJob, project.id), work=work,
+                   status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
     db.add(job)
     db.commit()
     db.refresh(job)
-    logger.info("인물표·장소표 생성 시작: project=%s job=%s", project.id, job.id)
+    logger.info("인물표·장소표 생성 시작: project=%s 생성 #%s (job=%s) 기준 작업본 %s", project.id, job.seq, job.id, work)
     launch(job.id)
     return job
 
@@ -130,7 +147,9 @@ def run_job(job_id: int) -> None:
         job.status = JOB_RUNNING
         db.commit()
 
-        working = script_store.load_working(project.id)
+        working = script_store.load_working(project.id, job.work)
+        if working is None:
+            raise bible_generator.BibleError(f"작업본 {job.work}을 찾을 수 없습니다.")
         manuscript = script_service.analyze(project)
 
         def on_progress(done: int, total: int, label: str, usage: Usage) -> None:
@@ -155,14 +174,15 @@ def run_job(job_id: int) -> None:
             logger.info("인물표·장소표 생성 중단: project=%s job=%s", project.id, job.id)
             return
 
-        save_bible(project.id, result.bible, backup=True, reason=f"생성 작업 #{job.id}")
+        save_bible(project.id, result.bible, backup=True, reason=f"인물표 생성 #{job.seq} (job={job.id})")
         _store_usage(job, result.usage)
         job.summary = json.dumps(result.stats, ensure_ascii=False)
         job.status = JOB_COMPLETED
         job.current_label = "완료"
         job.finished_at = datetime.now()
         db.commit()
-        logger.info("인물표·장소표 생성 완료: project=%s job=%s 비용≈$%.3f", project.id, job.id, job.cost_usd)
+        logger.info("인물표·장소표 생성 완료: project=%s 생성 #%s (job=%s) 비용≈$%.3f",
+                    project.id, job.seq, job.id, job.cost_usd)
     except Exception as exc:
         db.rollback()
         known = isinstance(exc, (bible_generator.BibleError,))

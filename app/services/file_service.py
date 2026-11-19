@@ -111,6 +111,48 @@ def remove_project_dir(project_id: int) -> None:
     shutil.rmtree(project_upload_dir(project_id), ignore_errors=True)
 
 
+# ---------------------------------------------------------------- 작품 삭제
+# 작품 폴더는 파일 하나씩 지우지 않고 '삭제 대기' 이름으로 한 번에 옮긴 뒤 지운다.
+# DB 가 지운 작품의 번호를 새 작품에 다시 쓰므로, 일부 파일만 남으면 새 작품에 섞이기 때문이다.
+_DELETING_PREFIX = ".deleting-"
+
+
+def detach_project_dir(project_id: int) -> Path | None:
+    """작품 폴더를 삭제 대기 이름으로 옮긴다. 폴더가 없으면 None.
+
+    파일이 다른 프로그램에서 열려 있으면 (Windows) OSError 가 나고, 이때는 아무것도 바뀌지 않는다.
+    """
+    source = project_upload_dir(project_id)
+    if not source.exists():
+        return None
+    target = config.UPLOAD_DIR / f"{_DELETING_PREFIX}{project_id}-{uuid.uuid4().hex[:8]}"
+    source.rename(target)
+    return target
+
+
+def restore_project_dir(project_id: int, moved: Path | None) -> None:
+    """DB 삭제가 실패했을 때 옮겨 둔 폴더를 원래 이름으로 되돌린다."""
+    if moved is not None:
+        moved.rename(project_upload_dir(project_id))
+
+
+def purge_dir(path: Path | None) -> None:
+    """옮겨 둔 작품 폴더를 지운다. 남은 것은 서버를 다시 시작할 때 다시 지운다."""
+    if path is None:
+        return
+    shutil.rmtree(path, ignore_errors=True)
+    if path.exists():
+        logger.warning("작품 폴더를 다 지우지 못했습니다: %s (서버를 다시 시작하면 다시 지웁니다)", path)
+
+
+def purge_leftovers() -> None:
+    """지우다 남은 삭제 대기 폴더를 정리한다. (서버 시작 시)"""
+    if not config.UPLOAD_DIR.exists():
+        return
+    for path in config.UPLOAD_DIR.glob(f"{_DELETING_PREFIX}*"):
+        purge_dir(path)
+
+
 def _remove_dir_if_empty(path: Path) -> None:
     try:
         path.rmdir()

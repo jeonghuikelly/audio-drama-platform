@@ -37,6 +37,20 @@ _ADDED_COLUMNS = {
         "narrator": "VARCHAR(30) NOT NULL DEFAULT ''",
         "worker": "VARCHAR(30) NOT NULL DEFAULT ''",
     },
+    # 작품별 작업 순번 (예전 기록은 서버 시작 시 job_numbering.number_existing_jobs 가 채움)
+    # 작업본 번호 work: 작업본을 여러 개 둘 수 있게 되기 전의 기록은 모두 작업본 1
+    "conversion_jobs": {
+        "seq": "INTEGER NOT NULL DEFAULT 0",
+        "script_version": "INTEGER",
+        "work": "INTEGER NOT NULL DEFAULT 1",
+    },
+    "bible_jobs": {
+        "seq": "INTEGER NOT NULL DEFAULT 0",
+        "work": "INTEGER NOT NULL DEFAULT 1",
+    },
+    "script_versions": {
+        "work": "INTEGER NOT NULL DEFAULT 1",
+    },
 }
 
 

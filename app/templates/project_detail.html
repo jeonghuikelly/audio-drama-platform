@@ -6,6 +6,7 @@
 {% if created %}<div class="alert alert-success">작품이 등록되었습니다.</div>{% endif %}
 {% if uploaded %}<div class="alert alert-success">원고가 업로드되었습니다.</div>{% endif %}
 {% if updated %}<div class="alert alert-success">작품 정보가 수정되었습니다.</div>{% endif %}
+{% if applied %}<div class="alert alert-success">{{ applied }}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 <div class="page-head">
@@ -153,9 +154,12 @@
     {% set js = job_summary %}
     <div class="job-box job-{{ job.status }}">
       <div class="job-head">
-        <strong>최근 작업 #{{ job.id }}</strong>
+        <strong>최근 작업: 변환 #{{ job.seq }}</strong>
         <span class="badge badge-job-{{ job.status }}">{{ job.status_label }}</span>
         <span class="muted">{{ job.episode_from }}~{{ job.episode_to }}화 · {{ job.created_at.strftime("%m-%d %H:%M") }}</span>
+        {% if job.script_version %}<span>→ 작업본 <strong>{{ job.work }} · v{{ job.script_version }}</strong></span>
+        {% elif job.is_active %}<span>→ 작업본 {{ job.work }}{% if job.work not in work_numbers %} (새 작업본){% endif %}</span>
+        {% else %}<span class="muted">· 작업본 변경 없음</span>{% endif %}
         {% if job.can_cancel %}
           <form method="post" action="/projects/{{ project.id }}/convert/cancel" class="inline-form"
                 onsubmit="return confirm('지금 진행 중인 구간이 끝나면 변환을 멈춥니다. (그 구간 결과는 저장됩니다) 중단할까요?');">
@@ -182,6 +186,43 @@
     </div>
   {% endif %}
 
+  {% if jobs %}
+  {% set busy = (job and job.is_active) or (bible_job and bible_job.is_active) %}
+  <details class="job-history" open>
+    <summary><strong>변환 기록</strong> {{ jobs|length }}건 — 끝난 변환의 결과는 [반영]으로 다른 작업본에 넣거나 새 작업본으로 만들 수 있습니다. (AI 를 다시 부르지 않음)</summary>
+    <div class="table-wrap">
+      <table class="table job-table">
+        <thead><tr><th>변환</th><th>상태</th><th>범위</th><th>시작</th><th>들어간 곳</th><th>화자 확정·추정·미상</th><th>비용</th><th>반영</th></tr></thead>
+        <tbody>
+        {% for row in jobs %}{% set j = row.job %}{% set st = row.stats %}
+          <tr>
+            <td><strong>#{{ j.seq }}</strong></td>
+            <td><span class="badge badge-job-{{ j.status }}">{{ j.status_label }}</span></td>
+            <td>{{ j.episode_from }}~{{ j.episode_to }}화</td>
+            <td>{{ j.created_at.strftime("%m-%d %H:%M") }}</td>
+            <td>{% if row.applied %}{% for w, v in row.applied %}작업본 {{ w }} · v{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
+              {% elif j.is_active %}→ 작업본 {{ j.work }} (진행 중){% else %}<span class="muted">변경 없음</span>{% endif %}</td>
+            <td>{% if st.speaker_lines %}{{ st.speaker_confirmed }}·{{ st.speaker_guessed }}·{{ st.speaker_unknown }}{% else %}-{% endif %}</td>
+            <td>${{ "%.3f"|format(j.cost_usd) }}</td>
+            <td>{% if row.can_apply and not busy %}
+              <form method="post" action="/projects/{{ project.id }}/convert/{{ j.seq }}/apply" class="apply-form"
+                    onsubmit="return confirm('변환 #{{ j.seq }} 결과({{ j.episode_from }}~{{ j.episode_to }}화)를 고른 곳에 반영합니다. 같은 화는 이 결과로 바뀌고, 바뀌기 전 상태는 버전으로 남습니다. 진행할까요?');">
+                <select name="target" aria-label="반영할 곳">
+                  {% for c in works|reverse %}<option value="{{ c.work }}">작업본 {{ c.work }}에</option>{% endfor %}
+                  <option value="new">새 작업본으로 (작업본 {{ next_work }})</option>
+                </select>
+                {% if edited_works %}<label class="check inline-check"><input type="checkbox" name="confirm_overwrite" value="1"> 수정한 화 덮어쓰기</label>{% endif %}
+                <button class="btn btn-small" type="submit">반영</button>
+              </form>
+            {% else %}<span class="muted">-</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+
   {% if backend_problem %}
     <div class="alert alert-warn">{{ backend_problem }}</div>
   {% elif analysis and not (job and job.is_active) %}
@@ -198,11 +239,27 @@
         </select>
         <button class="btn btn-primary" type="submit">AI 대본 변환 시작</button>
       </div>
-      {% if edited_titles %}
-        <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
-          수정한 화 덮어쓰기 — 직접 수정한 화({{ edited_titles|join(", ") }})가 범위에 있으면 AI 결과로 바뀝니다. (이전 내용은 자동 백업)</label>
+      <label>변환이 끝나면 결과를 넣을 곳</label>
+      {% if works %}
+        <div class="target-choice">
+          {% for c in works|reverse %}
+          <label class="check"><input type="radio" name="target" value="{{ c.work }}" {% if loop.first %}checked{% endif %}>
+            <span><strong>작업본 {{ c.work }}에 이어서</strong> <span class="muted">(지금 화 {{ c.summary.episodes }}개{% if c.latest %} · v{{ c.latest.version }}{% endif %})
+              — 범위의 화를 넣거나 새 결과로 바꾸고, 다른 화는 그대로 둡니다.</span></span></label>
+          {% endfor %}
+          <label class="check"><input type="radio" name="target" value="new">
+            <span><strong>새 작업본으로</strong> <span class="muted">(작업본 {{ next_work }} 생성) — 기존 작업본은 그대로 남습니다.</span></span></label>
+        </div>
+      {% else %}
+        <p class="hint">첫 변환 결과는 <strong>작업본 1</strong>이 됩니다.</p>
       {% endif %}
-      <p class="hint">처음에는 1화만 변환해 결과와 사용량을 확인해 보세요. 이미 변환한 구간은 다시 호출하지 않습니다(캐시).</p>
+      {% if edited_works %}
+        <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
+          수정한 화 덮어쓰기 — 이어서 변환할 작업본에서 직접 수정한 화가 범위에 있으면 AI 결과로 바뀝니다. (이전 내용은 자동 백업)</label>
+        <p class="hint">직접 수정한 화: {% for c in edited_works %}작업본 {{ c.work }} ({{ c.edited_titles|join(", ") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
+      {% endif %}
+      <p class="hint">처음에는 1화만 변환해 결과와 사용량을 확인해 보세요. 이미 변환한 구간은 다시 호출하지 않습니다(캐시).
+        끝난 변환의 결과는 위 '변환 기록'의 [반영]으로 언제든 다른 작업본에 넣을 수 있습니다.</p>
     </form>
   {% elif not analysis %}
     <p class="muted">원고를 업로드하면 변환할 수 있습니다.</p>
@@ -211,23 +268,37 @@
 
 <section class="card" id="working-script">
   <h2>대본 (작업본)</h2>
-  {% if working %}
-    <div class="draft-box">
+  {% if works %}
+    {% for c in works %}
+    {% set s = c.summary %}
+    {% set jobs_of = version_jobs.get(c.work, {}) %}
+    {% set q = "" if c.work == 1 else "?work=" ~ c.work %}
+    <div class="draft-box work-box" id="work-{{ c.work }}">
       <div>
-        <strong>화 {{ working.episodes }}개 · {{ "{:,}".format(working.lines) }}행 · 배역 {{ working.characters }}명</strong>
-        <p class="hint">
-          {% if working.review_needed %}<span class="mark-yellow">검토 필요 {{ working.review_needed }}행</span>
-          {% else %}검토 필요 행 없음{% endif %}
-          · 직접 수정한 화 {{ working.edited_episodes }}개 · 마지막 변경 {{ working.updated_at|replace("T", " ") }}</p>
+        <div class="work-head">
+          <strong class="work-title">작업본 {{ c.work }}{% if c.latest %} · v{{ c.latest.version }}{% endif %}</strong>
+          {% if c.modified and c.latest %}<span class="badge badge-modified" title="마지막 버전 저장 이후 고친 내용이 있습니다">+ 수정</span>{% endif %}
+          {% if c.latest %}{% set jseq = jobs_of.get(c.latest.version) %}
+            <span class="muted">{% if jseq %}AI 변환 #{{ jseq }} 반영{% else %}{{ c.latest.source_label }}{% endif %}
+              · {{ c.latest.created_at.strftime("%m-%d %H:%M") }}{% if c.latest.source == "web" and c.latest.note %} · {{ c.latest.note }}{% endif %}</span>
+          {% endif %}
+        </div>
+        <p class="hint">화 {{ s.episodes }}개 · {{ "{:,}".format(s.lines) }}행 · 배역 {{ s.characters }}명
+          · {% if s.review_needed %}<span class="mark-yellow">검토 필요 {{ s.review_needed }}행</span>{% else %}검토 필요 행 없음{% endif %}
+          · 직접 수정한 화 {{ s.edited_episodes }}개 · 마지막 변경 {{ s.updated_at|replace("T", " ") }}</p>
+        {% if c.modified and c.latest %}
+          <p class="hint">v{{ c.latest.version }} 저장 이후 고친 내용이 있습니다. 검증 화면에서 '현재 상태를 버전으로 저장'하면 v{{ c.latest.version + 1 }} 이 됩니다.</p>
+        {% endif %}
+        {% if c.versions %}
+          <p class="hint">최근 버전: {% for v in c.versions %}{% set vj = jobs_of.get(v.version) %}v{{ v.version }} {% if vj %}AI 변환 #{{ vj }} 반영{% else %}{{ v.source_label }}{% endif %}({{ v.created_at.strftime("%m-%d %H:%M") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
+        {% endif %}
       </div>
       <div class="btn-row">
-        <a class="btn btn-primary" href="/projects/{{ project.id }}/script">검증·수정하기</a>
-        <a class="btn" href="/projects/{{ project.id }}/script.xlsx">XLSX 다운로드</a>
+        <a class="btn btn-primary" href="/projects/{{ project.id }}/script{{ q }}">검증·수정하기</a>
+        <a class="btn" href="/projects/{{ project.id }}/script.xlsx{{ q }}">XLSX 다운로드</a>
       </div>
     </div>
-    {% if versions %}
-      <p class="hint">최근 버전: {% for v in versions %}v{{ v.version }} {{ v.source_label }}({{ v.created_at.strftime("%m-%d %H:%M") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
-    {% endif %}
+    {% endfor %}
   {% else %}
     <p class="muted">AI 대본 변환을 실행하면 이곳에 작업본 대본이 만들어집니다. 화면에서 검증·수정하고 XLSX로 내려받거나, 수정한 XLSX를 다시 올릴 수 있습니다.</p>
   {% endif %}
@@ -242,9 +313,9 @@
     {% set bs = bible_job_summary %}
     <div class="job-box">
       <div class="job-head">
-        <strong>최근 생성 #{{ bible_job.id }}</strong>
+        <strong>최근 생성 #{{ bible_job.seq }}</strong>
         <span class="badge badge-job-{{ bible_job.status }}">{{ bible_job.status_label }}</span>
-        <span class="muted">{{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
+        <span class="muted">작업본 {{ bible_job.work }} 기준 · {{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
         {% if bible_job.can_cancel %}
           <form method="post" action="/projects/{{ project.id }}/bible/cancel" class="inline-form"
                 onsubmit="return confirm('지금 진행 중인 단계가 끝나면 멈춥니다. 중단할까요?');">
@@ -285,11 +356,20 @@
 
   {% if backend_problem %}
     <div class="alert alert-warn">{{ backend_problem }}</div>
-  {% elif not working %}
+  {% elif not works %}
     <p class="muted">먼저 AI 대본 변환으로 작업본 대본을 만들어 주세요.</p>
   {% elif not (bible_job and bible_job.is_active) and not (job and job.is_active) %}
+    {% set last = works[-1] %}
     <form class="form convert-form" method="post" action="/projects/{{ project.id }}/bible/generate"
-          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 작업본의 화 {{ working.episodes }}개로 생성할까요?');">
+          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} {% if works|length > 1 %}고른 작업본으로{% else %}작업본 {{ last.work }}의 화 {{ last.summary.episodes }}개로{% endif %} 생성할까요?');">
+      {% if works|length > 1 %}
+        <label>기준 작업본</label>
+        <select name="work">
+          {% for c in works %}<option value="{{ c.work }}" {% if loop.last %}selected{% endif %}>작업본 {{ c.work }} (화 {{ c.summary.episodes }}개)</option>{% endfor %}
+        </select>
+      {% else %}
+        <input type="hidden" name="work" value="{{ last.work }}">
+      {% endif %}
       {% if bible %}
         <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
           다시 생성 (현재 내용은 백업, 이미 처리한 화는 다시 호출하지 않음)</label>

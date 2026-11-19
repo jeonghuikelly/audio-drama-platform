@@ -34,7 +34,8 @@ class ScriptVersion(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
-    version: Mapped[int] = mapped_column(Integer, nullable=False)  # 작품 안에서 1부터 증가
+    work: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 작업본 번호 (작업본 1, 2 …)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)  # 작업본 안에서 1부터 증가 (v1, v2 …)
     source: Mapped[str] = mapped_column(String(20), nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     filename: Mapped[str] = mapped_column(String(255), nullable=False)

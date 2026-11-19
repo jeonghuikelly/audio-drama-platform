@@ -93,12 +93,14 @@ def save_bible(project_id: int, payload: dict = Body(...), db: Session = Depends
 
 
 @router.post("/projects/{project_id}/bible/generate", response_class=HTMLResponse)
-def generate(project_id: int, request: Request, confirm_overwrite: str = Form(""), db: Session = Depends(get_db)):
+def generate(project_id: int, request: Request, confirm_overwrite: str = Form(""), work: str = Form(""),
+             db: Session = Depends(get_db)):
     project = project_service.get_project(db, project_id)
     if project is None:
         return _not_found(request)
     try:
-        bible_service.start_generation(db, project, confirm_overwrite=confirm_overwrite == "1")
+        bible_service.start_generation(db, project, confirm_overwrite=confirm_overwrite == "1",
+                                       work=int(work) if work.strip().isdigit() else None)
     except (BibleStartError, ManuscriptParseError) as exc:
         logger.warning("인물표 생성 시작 실패: project=%s: %s", project_id, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)

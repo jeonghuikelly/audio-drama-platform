@@ -241,3 +241,29 @@ td.wrap { max-width: 260px; }
 .audiobook-fields .range-row label, #meta .range-row label, .edit-box .range-row label { display: inline-flex; gap: 6px; align-items: center; margin: 0; font-weight: normal; }
 .split-table { max-height: 520px; overflow: auto; }
 .file-btn { cursor: pointer; margin-top: 2px; }
+
+/* 작품 목록: 선택 삭제 */
+.list-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.list-toolbar .hint { margin: 0; }
+.table .col-check { width: 1%; padding-right: 0; }
+.col-check input { width: 16px; height: 16px; margin: 0; vertical-align: middle; cursor: pointer; }
+.table tr.is-selected td { background: #fdf6f5; }
+.btn:disabled:hover { background: #f5f6f8; }
+
+/* 작업본 여러 개: 작업본마다 한 칸, '작업본 N · vM' 제목 */
+.work-box + .work-box { margin-top: 10px; }
+.work-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.work-title { font-size: 16px; }
+.badge-modified { background: #fff7e0; color: #8a5a00; }
+.target-choice { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.target-choice label.check { margin-top: 4px; }
+.work-switch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* 변환 기록 + 반영 */
+.job-history { margin: 12px 0; }
+.job-history > summary { cursor: pointer; margin-bottom: 8px; font-size: 14px; }
+.job-history .table-wrap { max-height: 380px; overflow: auto; }
+.job-table th, .job-table td { padding: 8px 10px; vertical-align: middle; }
+.apply-form { display: flex; gap: 6px; align-items: center; }
+.apply-form select { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 13px; }
+label.check.inline-check { margin: 0; font-size: 12px; white-space: nowrap; align-items: center; }

@@ -1,20 +1,27 @@
 {% extends "base.html" %}
-{% block title %}대본 검증·수정 - {{ project.title }}{% endblock %}
+{% block title %}대본 검증·수정 - {{ project.title }} 작업본 {{ work }}{% endblock %}
 {% block main_class %}container-wide{% endblock %}
 {% block content %}
-<p><a href="/projects/{{ project.id }}">&larr; {{ project.title }}</a></p>
+{% set q = ("?" ~ work_qs) if work_qs else "" %}{# 작업본 번호를 주소에 붙임 (작업본 1 은 없음) #}
+<p><a href="/projects/{{ project.id }}#working-script">&larr; {{ project.title }}</a></p>
 
 <div class="page-head">
-  <h1>대본 검증·수정</h1>
+  <h1>대본 검증·수정 — 작업본 {{ work }}{% if versions %} · v{{ versions[0].version }}{% endif %}{% if modified and versions %} <span class="badge badge-modified">+ 수정</span>{% endif %}</h1>
   <div class="btn-row">
-    <a class="btn" href="/projects/{{ project.id }}/script/characters">배역 목록</a>
-    <a class="btn" href="/projects/{{ project.id }}/script.xlsx">XLSX 다운로드</a>
+    <a class="btn" href="/projects/{{ project.id }}/script/characters{{ q }}">배역 목록</a>
+    <a class="btn" href="/projects/{{ project.id }}/script.xlsx{{ q }}">XLSX 다운로드</a>
   </div>
 </div>
+{% if works|length > 1 %}
+<p class="work-switch">작업본:
+  {% for w in works %}<a class="btn btn-small {% if w == work %}btn-primary{% endif %}" href="/projects/{{ project.id }}/script{% if w != 1 %}?work={{ w }}{% endif %}">작업본 {{ w }}</a> {% endfor %}
+</p>
+{% endif %}
 
 {% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-{% if converting %}<div class="alert alert-warn">AI 변환이 진행 중입니다. 변환이 끝날 때까지 저장할 수 없습니다.</div>{% endif %}
+{% if converting %}<div class="alert alert-warn">이 작업본으로 AI 변환이 진행 중입니다. 변환이 끝날 때까지 저장할 수 없습니다.</div>{% endif %}
+{% if modified and versions %}<div class="alert alert-warn">v{{ versions[0].version }} 저장 이후 고친 내용이 있습니다. 아래 '버전'에서 현재 상태를 버전으로 저장하면 v{{ versions[0].version + 1 }} 이 됩니다.</div>{% endif %}
 
 <p class="hint">화 {{ summary.episodes }}개 · {{ "{:,}".format(summary.lines) }}행 ·
   <span class="mark-yellow">검토 필요 <span id="total-review">{{ summary.review_needed }}</span>행</span>
@@ -75,8 +82,8 @@
 <div class="tools-grid">
   <section class="card">
     <h2>배역 일괄 변경</h2>
-    <form class="form" method="post" action="/projects/{{ project.id }}/script/rename"
-          onsubmit="return confirm('작품 전체에서 배역명을 바꿉니다. 진행할까요?');">
+    <form class="form" method="post" action="/projects/{{ project.id }}/script/rename{{ q }}"
+          onsubmit="return confirm('작업본 {{ work }} 전체에서 배역명을 바꿉니다. 진행할까요?');">
       <div class="range-row">
         <input name="old" list="character-list" placeholder="현재 배역명" required maxlength="100">
         <span>→</span>
@@ -89,7 +96,7 @@
 
   <section class="card">
     <h2>수정한 XLSX 업로드</h2>
-    <form class="form" method="post" action="/projects/{{ project.id }}/script/upload" enctype="multipart/form-data">
+    <form class="form" method="post" action="/projects/{{ project.id }}/script/upload{{ q }}" enctype="multipart/form-data">
       <input type="file" name="file" accept=".xlsx" required>
       <div class="actions"><button class="btn btn-primary" type="submit">업로드 (미리보기)</button></div>
       <p class="hint">다운로드한 양식 그대로 수정해서 올려 주세요. 적용 전에 변경 내용을 먼저 보여줍니다.</p>
@@ -97,8 +104,8 @@
   </section>
 
   <section class="card">
-    <h2>버전</h2>
-    <form class="form" method="post" action="/projects/{{ project.id }}/script/versions">
+    <h2>버전 (작업본 {{ work }})</h2>
+    <form class="form" method="post" action="/projects/{{ project.id }}/script/versions{{ q }}">
       <div class="range-row">
         <input name="note" placeholder="메모 (예: 1화 검수 완료)" maxlength="200">
         <button class="btn" type="submit">현재 상태를 버전으로 저장</button>
@@ -109,7 +116,7 @@
       <li>
         <span><strong>v{{ v.version }}</strong> {{ v.source_label }} · {{ v.created_at.strftime("%m-%d %H:%M") }}
           · {{ v.lines }}행 · 검토 {{ v.review_needed }}<br><span class="muted">{{ v.note }}</span></span>
-        <form method="post" action="/projects/{{ project.id }}/script/versions/{{ v.id }}/restore"
+        <form method="post" action="/projects/{{ project.id }}/script/versions/{{ v.id }}/restore{{ q }}"
               onsubmit="return confirm('v{{ v.version }} 로 되돌립니다. 현재 상태는 자동 백업됩니다. 진행할까요?');">
           <button class="btn btn-small" type="submit">되돌리기</button>
         </form>
@@ -122,7 +129,7 @@
 <datalist id="character-list">{% for c in characters %}<option value="{{ c }}">{% endfor %}</datalist>
 
 <script id="editor-config" type="application/json">
-  {{ {"projectId": project.id, "lineTypes": line_types, "specials": specials, "locked": converting}|tojson }}
+  {{ {"projectId": project.id, "work": work, "lineTypes": line_types, "specials": specials, "locked": converting}|tojson }}
 </script>
 <script src="/static/js/script_editor.js"></script>
 {% endblock %}

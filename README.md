@@ -16,6 +16,10 @@
 | 004 | **작업본 대본** — 변환 중단, 웹 검증·수정, XLSX 다운로드/재업로드, 버전·되돌리기 |
 | 005 | **인물표·장소표·줄거리/관계도** 생성·편집·XLSX, 전체 검토 목록, 배역 목록 |
 | 006 | **AI 공급자 교체형 구조** (Claude·Gemini·ChatGPT), Windows/Linux 실행 스크립트 |
+| — | **작품 선택 삭제** — 작품 목록에서 체크한 작품과 관련 정보(원고·대본·변환 기록·인물표·오디오북 파일) 완전 삭제 |
+| — | **작업 번호 작품별 순번** — `변환 #N → 작업본 vM` 연결 표시, 인물표 `생성 #N` |
+| — | **작업본 여러 개** — 변환 때 '새 작업본으로' / '작업본 N에 이어서' 선택, 작업본마다 편집·버전·XLSX (`작업본 N · vM`) |
+| — | **변환 기록 + 반영** — 모든 변환을 목록으로, 끝난 변환 결과를 고른 작업본·새 작업본에 [반영] (AI 재호출 없음) |
 | 오디오북 1단계 | **작품 유형(오디오드라마/오디오북)**, 1차 원본 검수 규칙으로 원고 정리·문장 분리, 900행·쪽 단위 파일 분할, 샘플 서식 XLSX/ZIP, **수정본 XLSX 파일 단위 교체**·백업 되돌리기 |
 
 다음 단계: 오디오북 2단계(편집 화면, 숫자·영어 읽기 변환), 캐릭터별 TTS 목소리 매핑.
@@ -73,15 +77,15 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pytest -q
 ```
 
-- 현재 **136개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
+- 현재 **160개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
 - `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 4개는 건너뜁니다.
 
 ## 5. 작업 흐름
 
 ```
 [오디오드라마]
-작품 등록 + 원고 DOCX → 원고 분석(자동) → AI 대본 변환(화 범위, 중단 가능)
-   → ★ 작업본 대본 ★ ─ 웹 검증·수정 / XLSX 다운로드 / 수정한 XLSX 재업로드 / 버전·되돌리기
+작품 등록 + 원고 DOCX → 원고 분석(자동) → AI 대본 변환(화 범위, 새 작업본으로 / 작업본 N에 이어서, 중단 가능)
+   → ★ 작업본 대본 (여러 개) ★ ─ 웹 검증·수정 / XLSX 다운로드 / 수정한 XLSX 재업로드 / 버전·되돌리기
    → 인물표·장소표·줄거리/관계도 생성 → 보기·수정 / XLSX 다운로드
    → (다음 단계) 캐릭터별 TTS 목소리 매핑
 
@@ -98,12 +102,14 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 | URL | 설명 |
 |---|---|
 | `GET /` | 메인 대시보드 (작품 목록) |
+| `POST /projects/delete` | 체크한 작품과 관련 정보 모두 삭제 (되돌릴 수 없음, AI 작업 중인 작품은 제외) |
 | `GET /projects/new` · `POST /projects` | 신규 작품 등록 (원고 DOCX 는 선택) |
 | `GET /projects/{id}` | 작품 상세 (원고 분석, AI 변환, 작업본, 인물표) |
 | `POST /projects/{id}/edit` | 작품명·설명 수정 |
 | `POST /projects/{id}/manuscript` | 원고 없이 등록한 작품에 원고 추가 |
-| `POST /projects/{id}/convert` · `/convert/cancel` | AI 대본 변환 시작 (화 범위) · 중단 |
-| `GET /projects/{id}/script` | 대본 검증·수정 화면 (전체 검토 목록 포함) |
+| `POST /projects/{id}/convert` · `/convert/cancel` | AI 대본 변환 시작 (화 범위, `target`: 작업본 번호에 이어서 / `new` 새 작업본) · 중단 |
+| `POST /projects/{id}/convert/{n}/apply` | 변환 #n 의 결과를 `target` 작업본(또는 `new`)에 반영 |
+| `GET /projects/{id}/script` | 대본 검증·수정 화면 (전체 검토 목록 포함). 작업본 2부터는 `?work=2` (아래 대본 주소 모두 같음) |
 | `GET /projects/{id}/script/characters` | 배역 목록 (비슷한 이름 표시, 이름 변경) |
 | `GET/PUT /api/projects/{id}/script/episodes/{n}` | 편집 화면용 화 단위 조회/저장 (JSON) |
 | `GET /projects/{id}/script.xlsx` | 작업본 대본 XLSX 다운로드 |
@@ -131,7 +137,7 @@ audio-drama-platform/
 │   ├── services/
 │   │   ├── llm/         # ★ AI 공급자 교체형 연결: claude_provider, gemini_provider, openai_provider
 │   │   ├── docx_parser · text_cleaner · draft_builder   # 원고 분석, 규칙 기반 초안
-│   │   ├── ai_converter · conversion_service            # AI 대본 변환, 작업 실행
+│   │   ├── ai_converter · conversion_service · job_numbering   # AI 대본 변환, 작업 실행, 작품별 작업 번호
 │   │   ├── script_store · script_upload · xlsx_writer · xlsx_reader   # 작업본, 버전, XLSX 입출력
 │   │   ├── bible_generator · bible_service · bible_xlsx  # 인물표·장소표·줄거리
 │   │   └── audiobook_parser · audiobook_sentences · audiobook_script · audiobook_xlsx · audiobook_service  # 오디오북

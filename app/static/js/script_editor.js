@@ -4,6 +4,10 @@
 (function () {
   "use strict";
   var cfg = JSON.parse(document.getElementById("editor-config").textContent);
+  // 화 단위 조회/저장 주소 (작업본 번호 포함)
+  function episodeUrl(index) {
+    return "/api/projects/" + cfg.projectId + "/script/episodes/" + index + "?work=" + (cfg.work || 1);
+  }
   var SPEAKER_TYPES = ["대사", "속마음"];
   var FIXED_CHAR = { "해설": "해설", "효과음": "E", "음악": "M", "메시지": "메시지", "상태창": "상태창" };
 
@@ -210,7 +214,7 @@
     if (index === state.index && !state.dirty) { scrollToLine(line); return; }
     if (state.dirty && !confirm("저장하지 않은 변경이 있습니다. 버리고 다른 화로 이동할까요?")) return;
     statusEl.textContent = "불러오는 중…";
-    fetch("/api/projects/" + cfg.projectId + "/script/episodes/" + index)
+    fetch(episodeUrl(index))
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || "불러오기 실패"); return d; }); })
       .then(function (data) {
         state.index = index;
@@ -241,7 +245,7 @@
                speaker_uncertain: !!l.speaker_uncertain, text_uncertain: !!l.text_uncertain,
                scene_uncertain: !!l.scene_uncertain, hints: l.hints || [], speaker_confidence: l.speaker_confidence };
     });
-    fetch("/api/projects/" + cfg.projectId + "/script/episodes/" + state.index, {
+    fetch(episodeUrl(state.index), {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lines: payload }),
     })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || "저장 실패"); return d; }); })
