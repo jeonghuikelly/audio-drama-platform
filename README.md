@@ -55,6 +55,9 @@ AI 기능(대본 변환, 인물표 생성)은 `.env` 의 **`AI_PROVIDER` 한 줄
 - 사용 가능한 모델 확인 (토큰 사용 없음): `python -m tools.list_models gemini` (또는 `openai`, `claude-api`)
 - 공급자를 바꾸면 1화만 먼저 변환해 품질을 확인하세요 → [지침서 7.3·7.5](docs/GUIDE.md)
 - 1화 시험 결과 요약: Claude 확정 화자 정확도 97.5% (불확실한 행을 노란색으로 잘 골라냄) / Gemini 3.8 Flash 81.8% (틀려도 확신도가 높아 검토 표시가 거의 안 됨) / Gemini 4 Carbon 은 무료 등급 키로 사용 불가
+- **현재 모델: Claude Sonnet 5.5** (`CLAUDE_MODEL=claude-sonnet-5-5`, 화자 확정 기준 `SPEAKER_CONFIDENCE_THRESHOLD=0.85`)
+  - 1화에서 Opus 5.5 와 같은 확정 정확도(97.4%)이고, 더 빠르며 요금제 사용량이 적습니다.
+  - 기준을 0.8 로 두면 엑스트라를 과신하므로 0.85 를 씁니다 → [지침서 7.5.1](docs/GUIDE.md)
 
 ## 3. 개발용 실행 (코드 수정 시 자동 재시작)
 
@@ -70,7 +73,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pytest -q
 ```
 
-- 현재 **135개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
+- 현재 **136개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
 - `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 4개는 건너뜁니다.
 
 ## 5. 작업 흐름

@@ -9,6 +9,8 @@
 측정 항목
 - 화자: 정답과 맞춰진 대사/속마음 행 중 확정(배역 확정) 비율과 확정 정확도, 추정("이름?") 정확도
 - 확신도 구간별 실제 정확도 (AI가 매긴 확신도가 믿을 만한지)
+- (임시 호칭=실명) 샘플 대본은 뒤에서 밝혀진 실명을 쓰므로(가이드 1.2), AI가 쓴 임시 호칭 "김 씨"를
+  성이 같은 실명 "김상식"과 같은 사람으로 본 정확도도 함께 보여 준다. 모델 비교는 이 값으로 한다.
 - 회상 행 일치율, 효과음(E) 행 수
 """
 import json
@@ -59,6 +61,18 @@ def same_speaker(predicted: str, gold: str) -> bool:
     return p == g
 
 
+_PLACEHOLDER = re.compile(r"^([가-힣])\s*씨$")
+
+
+def same_person(predicted: str, gold: str) -> bool:
+    """임시 호칭("김 씨")과 나중에 밝혀진 실명("김상식")을 같은 사람으로 본다. (성이 같을 때만)"""
+    if same_speaker(predicted, gold):
+        return True
+    m = _PLACEHOLDER.match(predicted.rstrip("?").strip())
+    g = str(gold).rstrip("?").replace(" ", "")
+    return bool(m) and len(g) >= 2 and g.startswith(m.group(1)) and not _PLACEHOLDER.match(g)
+
+
 def evaluate(result_path: Path, sample_path: Path) -> dict:
     payload = json.loads(result_path.read_text(encoding="utf-8"))
     script = Script.from_dict(payload["script"])
@@ -66,6 +80,7 @@ def evaluate(result_path: Path, sample_path: Path) -> dict:
 
     totals = Counter()
     buckets: dict[str, list[bool]] = defaultdict(list)
+    buckets_alias: dict[str, list[bool]] = defaultdict(list)
     errors: list[str] = []
     for ep in script.episodes:
         gold_rows = sample.get(ep.title)
@@ -94,20 +109,24 @@ def evaluate(result_path: Path, sample_path: Path) -> dict:
             totals["aligned"] += 1
             predicted = line.character
             correct = bool(predicted) and same_speaker(predicted, gold_speaker)
+            correct_alias = bool(predicted) and same_person(predicted, gold_speaker)
             if predicted and not line.speaker_uncertain:
                 totals["confirmed"] += 1
                 totals["confirmed_correct"] += correct
-                if not correct and len(errors) < 30:
+                totals["confirmed_correct_alias"] += correct_alias
+                if not correct_alias and len(errors) < 30:
                     errors.append(f"[{ep.title}] 예측={predicted} 정답={gold_speaker} | {line.text[:40]}")
             elif predicted:
                 totals["guessed"] += 1
                 totals["guessed_correct"] += correct
+                totals["guessed_correct_alias"] += correct_alias
             else:
                 totals["unknown"] += 1
             if line.speaker_confidence is not None and predicted:
                 c = line.speaker_confidence
                 bucket = "0.9~1.0" if c >= 0.9 else "0.8~0.9" if c >= 0.8 else "0.6~0.8" if c >= 0.6 else "~0.6"
                 buckets[bucket].append(correct)
+                buckets_alias[bucket].append(correct_alias)
             gold_flash = gold_theme == (0, -0.15)
             pred_flash = line.special == Special.FLASHBACK
             totals["flash_gold"] += gold_flash
@@ -127,9 +146,13 @@ def evaluate(result_path: Path, sample_path: Path) -> dict:
         "추정 정확도": pct(totals["guessed_correct"], totals["guessed"]),
         "미상(?) 비율": pct(totals["unknown"], totals["aligned"]),
         "확신도 구간별 정확도": {k: f"{pct(sum(v), len(v))} ({len(v)}행)" for k, v in sorted(buckets.items())},
+        "확정 정확도 (임시 호칭=실명)": pct(totals["confirmed_correct_alias"], totals["confirmed"]),
+        "추정 정확도 (임시 호칭=실명)": pct(totals["guessed_correct_alias"], totals["guessed"]),
+        "확신도 구간별 정확도 (임시 호칭=실명)": {k: f"{pct(sum(v), len(v))} ({len(v)}행)"
+                                         for k, v in sorted(buckets_alias.items())},
         "회상 행 (정답/예측/일치)": f"{totals['flash_gold']}/{totals['flash_pred']}/{totals['flash_both']}",
         "효과음 E 행 (정답/예측)": f"{totals['effect_gold']}/{totals['effect_pred']}",
-        "확정 오답 예시": errors,
+        "확정 오답 예시 (임시 호칭=실명 기준)": errors,
     }
     return report
 

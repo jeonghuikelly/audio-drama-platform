@@ -11,6 +11,7 @@
 import hashlib
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -240,17 +241,31 @@ def _norm(text: str) -> str:
     return _NORM.sub("", text or "")
 
 
+_NO_REASON = "AI 근거 없음 — 앞뒤 대화로 확인"
+
+
+def _pct(value: float) -> str:
+    """확신도 표시 (내림). 반올림하면 0.849 가 '85% (기준 85% 미만)' 처럼 모순돼 보인다."""
+    return f"{math.floor(value * 100 + 1e-9)}%"
+
+
 def _assign_speaker(line: ScriptLine, character: str, confidence: float, reason: str, threshold: float) -> None:
     character = (character or "").strip().rstrip("?")
+    reason = (reason or "").strip()
     line.speaker_confidence = confidence
     if not character:
         if reason:
             line.note = _join_note(line.note, f"화자 미상: {reason}")
+        elif line.type in SPEAKER_TYPES:  # 문서(게시글 등)는 배역이 비어도 검토 대상이 아님
+            line.note = _join_note(line.note, f"화자 미상 ({_NO_REASON})")
         return
     line.character = character
     if confidence < threshold:
         line.speaker_uncertain = True  # → "이름?" + 노란색
-        line.note = _join_note(line.note, f"화자 추정 {confidence:.0%}" + (f": {reason}" if reason else ""))
+        # AI 는 지시문상 0.8 미만일 때만 근거를 적는다. 기준을 더 높게 쓰면(예: Sonnet 0.85)
+        # 근거 없는 노란 칸이 생기므로, 왜 표시됐는지(기준)와 근거가 없다는 사실을 적어 둔다.
+        detail = f": {reason}" if reason else f" (기준 {_pct(threshold)} 미만, {_NO_REASON})"
+        line.note = _join_note(line.note, f"화자 추정 {_pct(confidence)}{detail}")
 
 
 def _join_note(a: str, b: str) -> str:

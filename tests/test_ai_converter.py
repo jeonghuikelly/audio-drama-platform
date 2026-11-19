@@ -58,6 +58,28 @@ def test_speaker_threshold():
     assert out[3].display_character() == "해설"  # 주석 없는 행은 그대로
 
 
+def test_note_when_ai_gives_no_reason():
+    """기준을 0.8보다 높게 쓰면(Sonnet 0.85) AI 근거 없는 노란 칸이 생긴다 → 기준과 '근거 없음'을 메모로."""
+    chunk = [(1, L(LineType.DIALOGUE, "가자.")), (2, L(LineType.DIALOGUE, "정말?")),
+             (3, L(LineType.DIALOGUE, "누구야?")), (4, L(LineType.DOCUMENT, "공지입니다.")),
+             (5, L(LineType.DIALOGUE, "좋아.")), (6, L(LineType.DIALOGUE, "그래."))]
+    result = {"lines": [
+        entry(1, character="헌터1", confidence=0.82),                       # 기준 미만, 근거 없음
+        entry(2, character="헌터2", confidence=0.849),                      # 경계값: 반올림하면 85% 로 보임
+        entry(3, character="", confidence=0.0),                             # 화자 미상, 근거 없음
+        entry(4, type="문서", character="", confidence=0.0),                # 문서는 배역이 비어도 메모 안 함
+        entry(5, character="이주희", confidence=0.7, reason="이주희 또는 강태식"),  # 근거 있으면 예전 형식
+        entry(6, character="성진우", confidence=0.9),                       # 기준 이상: 메모 없음
+    ]}
+    out = apply_result(chunk, result, 0.85, {})
+    assert out[0].needs_yellow and out[0].note == "화자 추정 82% (기준 85% 미만, AI 근거 없음 — 앞뒤 대화로 확인)"
+    assert out[1].note.startswith("화자 추정 84% (기준 85% 미만")
+    assert out[2].display_character() == "?" and out[2].note == "화자 미상 (AI 근거 없음 — 앞뒤 대화로 확인)"
+    assert out[3].note == ""
+    assert out[4].note == "화자 추정 70%: 이주희 또는 강태식"
+    assert out[5].note == "" and not out[5].needs_yellow
+
+
 def test_split_valid_and_type_change():
     chunk = [(1, L(LineType.NARRATION, "정보 창을 열어 보았다.\n띠링.")), (2, L(LineType.NARRATION, "웅성웅성."))]
     result = {"lines": [
