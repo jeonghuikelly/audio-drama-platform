@@ -77,7 +77,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pytest -q
 ```
 
-- 현재 **173개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
+- 현재 **175개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
 - `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 4개는 건너뜁니다.
 
 ## 5. 작업 흐름
@@ -109,6 +109,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 | `POST /projects/{id}/manuscript` | 원고 없이 등록한 작품에 원고 추가 |
 | `POST /projects/{id}/convert` · `/convert/cancel` | AI 대본 변환 시작 (화 범위, `target`: 작업본 번호에 이어서 / `new` 새 작업본) · 중단 |
 | `GET /projects/{id}/convert/status` | 변환 진행 상태 JSON (진행률·경과·남은 예상 시간) |
+| `GET /projects/{id}/bible/status` | 인물표 생성 진행 상태 JSON (같은 형식) |
 | `POST /projects/{id}/convert/apply` · `/convert/delete` | 체크한 변환(`seqs`)의 결과를 `target` 작업본(또는 `new`)에 반영 · 변환 기록 삭제(작업본 함께) |
 | `GET /projects/{id}/script` | 대본 검증·수정 화면 (전체 검토 목록 포함). 작업본 2부터는 `?work=2` (아래 대본 주소 모두 같음) |
 | `GET /projects/{id}/script/characters` | 배역 목록 (비슷한 이름 표시, 이름 변경) |

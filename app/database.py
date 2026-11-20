@@ -55,6 +55,17 @@ _ADDED_COLUMNS = {
     "bible_jobs": {
         "seq": "INTEGER NOT NULL DEFAULT 0",
         "work": "INTEGER NOT NULL DEFAULT 1",
+        # 진행률·남은 시간 (예전 기록은 0 → 남은 시간 계산에서 빠짐)
+        "collect_total": "INTEGER NOT NULL DEFAULT 0",
+        "collect_done": "INTEGER NOT NULL DEFAULT 0",
+        "merge_units": "INTEGER NOT NULL DEFAULT 0",
+        "step_kind": "VARCHAR(10) NOT NULL DEFAULT ''",
+        "step_units": "INTEGER NOT NULL DEFAULT 0",
+        "step_started_at": "DATETIME",
+        "ai_collect_units": "INTEGER NOT NULL DEFAULT 0",
+        "ai_collect_seconds": "FLOAT NOT NULL DEFAULT 0",
+        "ai_merge_units": "INTEGER NOT NULL DEFAULT 0",
+        "ai_merge_seconds": "FLOAT NOT NULL DEFAULT 0",
     },
     "script_versions": {
         "work": "INTEGER NOT NULL DEFAULT 1",

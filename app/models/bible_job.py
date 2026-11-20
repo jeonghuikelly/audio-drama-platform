@@ -33,6 +33,17 @@ class BibleJob(Base):
     total_steps: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     done_steps: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     current_label: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # 진행률·남은 시간 계산용. 화별 수집은 원고 글자 수, 작품 전체 정리는 화 수 단위
+    collect_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 수집할 원고 글자 수 (전체)
+    collect_done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 끝난 화의 글자 수
+    merge_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 정리할 화 수
+    step_kind: Mapped[str] = mapped_column(String(10), nullable=False, default="")  # 진행 중인 단계: collect / merge
+    step_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    step_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ai_collect_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # AI 가 실제 처리 (캐시 제외)
+    ai_collect_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    ai_merge_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ai_merge_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -108,8 +108,87 @@ def test_run_job_records_lines_and_status_endpoint(client, sync_jobs, monkeypatc
     finally:
         db.close()
     page = client.get(f"/projects/{pid}").text
-    assert "data-job-progress" in page and "남은 예상 약" in page and "/static/js/conversion_progress.js" in page
+    assert "data-job-progress" in page and "남은 예상 약" in page and "/static/js/job_progress.js" in page
     assert '<meta http-equiv="refresh"' not in page.replace("<noscript><meta http-equiv=\"refresh\"", "")
     data = client.get(f"/projects/{pid}/convert/status").json()
     assert data["active"] is True and data["remaining"] is not None and 0 <= data["percent"] < 100
     assert client.get(f"/projects/{pid}/convert/status").headers["cache-control"] == "no-store"
+
+
+# ------------------------------------------------------------- 인물표·장소표 생성 진행 상태
+
+from app.models.bible_job import BibleJob  # noqa: E402
+from app.services import bible_service  # noqa: E402
+from tests.test_bible import project_ready  # noqa: E402,F401  (픽스처 재사용)
+
+
+def _bjob(**kw) -> BibleJob:
+    base = dict(id=999, project_id=1, seq=1, status=JOB_RUNNING, model="m1", effort="medium", total_steps=3,
+                done_steps=1, current_label="2화 정보 수집", collect_total=20000, collect_done=8000, merge_units=2,
+                step_kind="collect", step_units=12000, ai_collect_units=0, ai_collect_seconds=0.0,
+                ai_merge_units=0, ai_merge_seconds=0.0, cost_usd=0.0)
+    base.update(kw)
+    return BibleJob(**base)
+
+
+def test_bible_progress_info(client):
+    now = datetime(2026, 11, 20, 12, 0, 0)
+    db = SessionLocal()
+    try:
+        # 기본 속도: 글자당 0.0025초, 화당 정리 10초 (최소 15초)
+        job = _bjob(created_at=now - timedelta(seconds=60), step_started_at=now - timedelta(seconds=15))
+        info = bible_service.progress_info(db, job, now)
+        assert "기본 속도" in info["basis"] and info["label_text"] == "1/3 단계 · 2화 정보 수집"
+        # 전체 예상 = 20000×0.0025 + max(2×10, 15) = 50 + 20 = 70초 / 진행 = 8000×0.0025 + 15 = 35초 → 50%
+        assert info["percent"] == 50.0
+        assert info["remaining"] == (30 - 15) + 0 + 20  # 진행 중인 화 남은 15초 + 정리 20초
+        # 작품 전체 정리 단계
+        job.step_kind, job.step_units, job.collect_done = "merge", 2, 20000
+        job.step_started_at = now - timedelta(seconds=5)
+        info = bible_service.progress_info(db, job, now)
+        assert info["remaining"] == 15 and info["percent"] == round((50 + 5) / 70 * 100, 1)
+        # 지난 생성 기록의 속도 (같은 모델)
+        db.add(BibleJob(project_id=1, seq=1, status="completed", model="m1", effort="medium",
+                        ai_collect_units=10000, ai_collect_seconds=50.0, ai_merge_units=4, ai_merge_seconds=60.0))
+        db.commit()
+        info = bible_service.progress_info(db, job, now)
+        assert info["basis"] == "지난 생성 1건 속도 기준" and info["remaining"] == 30 - 5  # 화당 15초 × 2
+        # 이번 생성에서 끝난 화가 있으면 그 속도
+        job.ai_collect_units, job.ai_collect_seconds = 8000, 8.0
+        assert bible_service.progress_info(db, job, now)["basis"] == "이번 생성 속도 기준"
+        # 준비 중이거나 끝난 생성은 남은 시간 없음
+        assert bible_service.progress_info(db, _bjob(collect_total=0), now)["remaining"] is None
+        assert bible_service.progress_info(db, _bjob(status=JOB_COMPLETED), now)["active"] is False
+    finally:
+        db.close()
+
+
+def test_bible_run_records_steps_and_status(client, project_ready):  # noqa: F811
+    pid = project_ready
+    assert client.get(f"/projects/{pid}/bible/status").json() == {"active": False}
+    client.post(f"/projects/{pid}/bible/generate")
+    db = SessionLocal()
+    try:
+        job = db.scalars(select(BibleJob).where(BibleJob.project_id == pid)).one()
+        assert job.status == "completed" and job.collect_total > 0 and job.collect_done == job.collect_total
+        assert job.merge_units == 3 and job.ai_merge_units == 3 and job.ai_collect_units == job.collect_total
+        assert job.step_kind == "" and job.step_started_at is None
+        data = client.get(f"/projects/{pid}/bible/status").json()
+        assert data["active"] is False and data["seq"] == 1
+
+        # 다시 생성하면 모든 단계가 캐시 → AI 처리 시간 기록 없음
+        client.post(f"/projects/{pid}/bible/generate", data={"confirm_overwrite": "1"})
+        again = db.scalars(select(BibleJob).where(BibleJob.project_id == pid).order_by(BibleJob.id.desc())).first()
+        db.refresh(again)
+        assert again.seq == 2 and again.ai_collect_units == 0 and again.ai_merge_units == 0
+
+        # 진행 중인 생성: 상세 화면에 진행 상자, 상태 주소는 JSON
+        again.status, again.step_kind, again.step_units = JOB_RUNNING, "collect", 100
+        again.collect_done, again.step_started_at = 0, datetime.now()
+        db.commit()
+    finally:
+        db.close()
+    page = client.get(f"/projects/{pid}").text
+    assert f'data-url="/projects/{pid}/bible/status"' in page and "/static/js/job_progress.js" in page
+    data = client.get(f"/projects/{pid}/bible/status").json()
+    assert data["active"] is True and data["remaining"] is not None and "단계 ·" in data["label_text"]

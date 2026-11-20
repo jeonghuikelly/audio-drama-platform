@@ -105,6 +105,15 @@ def generate(project_id: int, request: Request, confirm_overwrite: str = Form(""
     return RedirectResponse(url=f"/projects/{project_id}#bible", status_code=303)
 
 
+@router.get("/projects/{project_id}/bible/status")
+def bible_status(project_id: int, db: Session = Depends(get_db)):
+    """가장 최근 인물표 생성의 진행 상태 (작품 상세 화면이 2초마다 읽음): 진행률·경과·남은 예상 시간."""
+    job = bible_service.latest_job(db, project_id)
+    if job is None:
+        return JSONResponse({"active": False}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(bible_service.progress_info(db, job), headers={"Cache-Control": "no-store"})
+
+
 @router.post("/projects/{project_id}/bible/cancel", response_class=HTMLResponse)
 def cancel(project_id: int, request: Request, db: Session = Depends(get_db)):
     project = project_service.get_project(db, project_id)

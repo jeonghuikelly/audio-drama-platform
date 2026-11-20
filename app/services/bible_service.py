@@ -185,10 +185,32 @@ def run_job(job_id: int) -> None:
             db.refresh(job)
             return job.status == JOB_CANCELLING
 
+        def on_step(event: str, kind: str, units: int, seconds: float, used_ai: bool) -> None:
+            if event == "plan":
+                if kind == "collect":
+                    job.collect_total = units
+                else:
+                    job.merge_units = units
+            elif event == "start":
+                job.step_kind, job.step_units, job.step_started_at = kind, units, datetime.now()
+            else:  # done
+                if kind == "collect":
+                    job.collect_done = min(job.collect_done + units, job.collect_total)
+                if used_ai:  # 캐시로 건너뛴 단계는 시간 계산에서 뺌
+                    if kind == "collect":
+                        job.ai_collect_units += units
+                        job.ai_collect_seconds = round(job.ai_collect_seconds + seconds, 2)
+                    else:
+                        job.ai_merge_units += units
+                        job.ai_merge_seconds = round(job.ai_merge_seconds + seconds, 2)
+                job.step_kind, job.step_units, job.step_started_at = "", 0, None
+            db.commit()
+
         try:
             result = bible_generator.generate(
                 project.title, combined.script, manuscript, combined.characters,
                 cache_dir=bible_dir(project.id) / "cache", on_progress=on_progress, should_stop=should_stop,
+                on_step=on_step,
             )
         except bible_generator.BibleCancelled:
             job.status = JOB_CANCELLED
@@ -251,6 +273,67 @@ def mark_interrupted_jobs() -> None:
             _mark_failed(db, job.id, "서버가 재시작되어 생성이 중단되었습니다. 다시 생성하면 끝난 화는 건너뜁니다.")
     finally:
         db.close()
+
+
+# 남은 시간 기본값 (지난 기록이 없을 때) — 최근 기록: 화별 수집 3~25초, 4화 정리 약 37초 (Sonnet 5.5)
+DEFAULT_COLLECT_SECONDS_PER_CHAR = 0.0025  # 화별 수집: 원고 1,000자당 약 2.5초
+DEFAULT_MERGE_SECONDS_PER_EPISODE = 10.0  # 작품 전체 정리: 화 1개당 약 10초
+MERGE_MIN_SECONDS = 15.0
+_MIN_COLLECT_SAMPLE = 2000  # 이보다 적은 글자로는 속도를 정하지 않음
+
+
+def _rates(db: Session, job: BibleJob) -> tuple[float, float, str]:
+    """(글자당 수집 초, 화당 정리 초, 근거). 이번 생성 → 같은 모델의 지난 생성(최근 10건) → 기본값."""
+    history = db.execute(
+        select(BibleJob.ai_collect_seconds, BibleJob.ai_collect_units, BibleJob.ai_merge_seconds, BibleJob.ai_merge_units)
+        .where(BibleJob.model == job.model, BibleJob.id != job.id,
+               (BibleJob.ai_collect_units >= _MIN_COLLECT_SAMPLE) | (BibleJob.ai_merge_units > 0))
+        .order_by(BibleJob.id.desc()).limit(10)
+    ).all()
+    merge_units = sum(r[3] for r in history)
+    merge_rate = (sum(r[2] for r in history) / merge_units) if merge_units else DEFAULT_MERGE_SECONDS_PER_EPISODE
+    if job.ai_collect_units >= _MIN_COLLECT_SAMPLE:
+        return job.ai_collect_seconds / job.ai_collect_units, merge_rate, "이번 생성 속도 기준"
+    collect_units = sum(r[1] for r in history)
+    if collect_units:
+        return (sum(r[0] for r in history) / collect_units, merge_rate,
+                f"지난 생성 {len(history)}건 속도 기준")
+    return DEFAULT_COLLECT_SECONDS_PER_CHAR, merge_rate, "기본 속도 기준 (첫 화가 끝나면 더 정확해집니다)"
+
+
+def progress_info(db: Session, job: BibleJob, now: datetime | None = None) -> dict:
+    """진행 중인 인물표 생성의 진행률(%)·경과·남은 예상 시간. (변환 진행 상태와 같은 형식)
+
+    예상 시간 = 화별 수집(원고 글자 수 × 글자당 초) + 작품 전체 정리(화 수 × 화당 초)
+    진행률 = 끝난 단계의 예상 시간 + 진행 중인 단계는 예상 시간에 맞춰 (끝나기 전에는 95% 까지)
+    """
+    now = now or datetime.now()
+    end = job.finished_at if job.finished_at and not job.is_active else now
+    elapsed = max((end - job.created_at).total_seconds(), 0) if job.created_at else 0
+    info = {"active": job.is_active, "status": job.status, "status_label": job.status_label,
+            "percent": job.progress_percent, "elapsed": int(elapsed), "remaining": None, "over": False,
+            "basis": "", "cost": round(job.cost_usd, 3), "seq": job.seq,
+            "label_text": f"{job.done_steps}/{job.total_steps or '?'} 단계 · {job.current_label or '준비 중'}"}
+    if not job.is_active or not job.collect_total:
+        return info  # 끝났거나, 아직 준비 중
+    c_rate, m_rate, basis = _rates(db, job)
+    merge_expected = max(job.merge_units * m_rate, MERGE_MIN_SECONDS)
+    total_expected = job.collect_total * c_rate + merge_expected
+    in_step = max((now - job.step_started_at).total_seconds(), 0) if job.step_started_at else 0.0
+    if job.step_kind == "merge":
+        step_expected = merge_expected
+        done = job.collect_total * c_rate
+        rest = 0.0
+    else:
+        step_expected = job.step_units * c_rate if job.step_kind == "collect" else 0.0
+        done = job.collect_done * c_rate
+        rest = max(job.collect_total - job.collect_done - job.step_units, 0) * c_rate + merge_expected
+    part = min(in_step / step_expected, 0.95) if step_expected else 0.0
+    done += step_expected * part
+    remaining = max(step_expected - in_step, 0) + rest
+    info.update(percent=round(min(done / total_expected * 100, 99.0), 1) if total_expected else 0,
+                remaining=int(remaining), over=bool(step_expected) and in_step > step_expected, basis=basis)
+    return info
 
 
 def job_summary(job: BibleJob | None) -> dict:

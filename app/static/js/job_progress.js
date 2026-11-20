@@ -1,8 +1,7 @@
-// AI 대본 변환 진행 상태: 2초마다 서버에서 진행률·남은 예상 시간을 받아오고, 그 사이에는 1초마다 시간을 줄여 보여준다.
-// 변환이 끝나면(완료·중단·실패) 화면을 한 번 새로고침해 결과를 보여준다.
-(function () {
-  var box = document.querySelector("[data-job-progress]");
-  if (!box) return;
+// AI 작업 진행 상태 (대본 변환 · 인물표 생성): 2초마다 서버에서 진행률·남은 예상 시간을 받아오고,
+// 그 사이에는 1초마다 시간을 줄여 보여준다. 작업이 끝나면(완료·중단·실패) 화면을 한 번 새로고침해 결과를 보여준다.
+// 진행 상자([data-job-progress])가 여러 개면 각각 따로 갱신한다.
+Array.prototype.forEach.call(document.querySelectorAll("[data-job-progress]"), function (box) {
   var url = box.dataset.url;
   var bar = box.querySelector("[data-p-bar]");
   var pct = box.querySelector("[data-p-percent]");
@@ -40,7 +39,7 @@
     state.over = d.over;
     bar.style.width = d.percent + "%";
     pct.textContent = Math.round(d.percent) + "%";
-    label.textContent = d.done_chunks + "/" + (d.total_chunks || "?") + " 구간 · " + (d.label || "준비 중");
+    label.textContent = d.label_text || "";
     basis.textContent = d.basis ? "· " + d.basis : "";
     renderTime();
   }
@@ -63,4 +62,4 @@
   }, 1000);
   setInterval(poll, 2000);
   renderTime();
-})();
+});

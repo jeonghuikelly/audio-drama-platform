@@ -664,7 +664,8 @@ def progress_info(db: Session, job: ConversionJob, now: datetime | None = None) 
     info = {"active": job.is_active, "status": job.status, "status_label": job.status_label,
             "done_chunks": job.done_chunks, "total_chunks": job.total_chunks, "label": job.current_label,
             "percent": job.progress_percent, "elapsed": int(elapsed), "remaining": None, "over": False,
-            "basis": "", "cost": round(job.cost_usd, 3)}
+            "basis": "", "cost": round(job.cost_usd, 3),
+            "label_text": f"{job.done_chunks}/{job.total_chunks or '?'} 구간 · {job.current_label or '준비 중'}"}
     if not job.is_active or not job.total_lines:
         return info  # 끝났거나, 아직 준비 중 (구간 계획 전)
     rate, basis = seconds_per_line(db, job)

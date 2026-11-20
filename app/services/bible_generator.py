@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -97,6 +98,7 @@ class BibleError(Exception):
 
 
 ProgressCallback = Callable[[int, int, str, Usage], None]
+StepCallback = Callable[[str, str, int, float, bool], None]  # (event, kind, units, seconds, used_ai)
 
 
 # ------------------------------------------------------------------ 보조
@@ -374,7 +376,12 @@ def generate(
     cache_dir: Path,
     on_progress: ProgressCallback | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_step: StepCallback | None = None,
 ) -> BibleResult:
+    """on_step: 진행률·남은 시간 계산용. 단계마다 on_step(event, kind, units, seconds, used_ai) 를 부른다.
+    event: "plan"(시작 전 한 번, kind="collect" units=전체 글자 수 / kind="merge" units=화 수) · "start" · "done"
+    kind: "collect"(화별 수집, units=그 화 원고 글자 수) · "merge"(작품 전체 정리, units=화 수)
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
     bodies = {e.title: "\n".join(p.text for p in e.paragraphs if not p.is_blank) for e in manuscript.episodes}
     counts = speaker_counts(script)
@@ -387,21 +394,30 @@ def generate(
 
     usage, stats = Usage(), Counter()
     total = len(titles) + 1
+    step = on_step or (lambda *a: None)
+    step("plan", "collect", sum(len(bodies[t]) for t in titles), 0.0, False)
+    step("plan", "merge", len(titles), 0.0, False)
     infos: list[EpisodeInfo] = []
     for k, title in enumerate(titles):
         if should_stop and should_stop():
             raise BibleCancelled()
         if on_progress:
             on_progress(k, total, f"{title} 정보 수집", usage)
+        units, cached, started = len(bodies[title]), stats["cached_steps"], time.monotonic()
+        step("start", "collect", units, 0.0, False)
         infos.append(collect_episode(work_title, title, bodies[title], counts.get(title, Counter()),
                                      registry, cache_dir, usage, stats))
+        step("done", "collect", units, time.monotonic() - started, stats["cached_steps"] == cached)
 
     if should_stop and should_stop():
         raise BibleCancelled()
     if on_progress:
         on_progress(len(titles), total, "작품 전체 정리", usage)
+    cached, started = stats["cached_steps"], time.monotonic()
+    step("start", "merge", len(titles), 0.0, False)
     merged = _cached_call(cache_dir, _system("bible_merge.md"), _merge_message(work_title, infos, line_counts),
                           MERGE_SCHEMA, usage, stats)
+    step("done", "merge", len(titles), time.monotonic() - started, stats["cached_steps"] == cached)
     bible = assemble(infos, merged, line_counts)
     now = datetime.now().isoformat(timespec="seconds")
     bible.generated_at = bible.updated_at = now

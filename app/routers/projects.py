@@ -226,6 +226,7 @@ def _render_detail(
             "bible_outdated": bible_service.is_outdated(bible, combined),  # 만든 뒤 대본이 바뀜
             "bible_job": bible_job,
             "bible_job_summary": bible_service.job_summary(bible_job),
+            "bible_progress": bible_service.progress_info(db, bible_job) if bible_job is not None and bible_job.is_active else None,
             "backend_problem": llm.problem(),
             "ai": llm.info(),
             "speaker_threshold": config.SPEAKER_CONFIDENCE_THRESHOLD,
