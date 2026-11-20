@@ -157,16 +157,16 @@ def _render_detail(
 ):
     analysis, analysis_error = _analyze_safely(project)
     job = None
-    version_jobs, job_versions = {}, {}
+    version_jobs = {}
     works, jobs = [], []
     job_works, work_jobs, work_sources = {}, {}, {}
     if db is not None:
         job = conversion_service.latest_job(db, project.id)
-        version_jobs, job_versions = conversion_service.version_links(db, project.id)
+        version_jobs, _ = conversion_service.version_links(db, project.id)
         works = script_store.work_cards(db, project.id)
         job_works, work_jobs = conversion_service.work_links(db, project.id)
         work_sources = conversion_service.work_sources(db, project.id)
-        jobs = [{"job": j, "stats": conversion_service.job_summary(j), "applied": job_versions.get(j.seq, []),
+        jobs = [{"job": j, "stats": conversion_service.job_summary(j),
                  "can_apply": conversion_service.has_result(project.id, j)}
                 for j in conversion_service.list_jobs(db, project.id)]
     from app.services import audiobook_service, bible_service  # 순환 import 방지
@@ -219,7 +219,7 @@ def _render_detail(
             "version_jobs": version_jobs,  # 작업본 번호 → {버전 번호 → 그 버전을 만든 변환 순번}
             "job_works": job_works,  # 변환 순번 → 결과가 들어간 작업본 (기록을 지우면 함께 지워짐)
             "work_jobs": work_jobs,  # 작업본 → 묶인 변환 순번
-            "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영된 작업본·버전, 반영 가능 여부
+            "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영 가능 여부 (들어간 작업본은 job_works)
             "notices": _conversion_notices(request),  # 반영·기록 삭제 결과 안내
             "bible": bible_service.bible_summary(bible),
             "bible_source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화

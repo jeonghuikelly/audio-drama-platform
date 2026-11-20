@@ -1,7 +1,7 @@
 # AI Audio Drama Studio 지침서
 
 > 웹소설 원고(DOCX)를 AI 오디오드라마 대본(XLSX)으로 변환하고 검증하는 로컬 제작 플랫폼의
-> 개발·운영 지침서입니다. (작성 기준: 2026-11-18, 지시서 001~006 + 오디오북 1단계 완료 시점)
+> 개발·운영 지침서입니다. (작성 기준: 2026-11-20, 지시서 001~006 + 오디오북 1단계 + 작업본·변환 기록·진행 상태 개선 반영)
 >
 > - 저장소: https://github.com/jeonghuikelly/audio-drama-platform (private)
 > - 로컬 경로: `~/projects/audio-drama-platform`
@@ -48,11 +48,13 @@
 | — | **변환 기록 삭제 = 작업본도 함께 삭제** (변환과 작업본은 항상 묶임), 서버 시작 때 기록이 모두 지워진 작업본 정리 | `181319f` |
 | — | **변환 진행 상태**: 진행률(행 단위, 구간 안에서도 움직임)·경과·남은 예상 시간, 2초마다 갱신 | `95322c9` |
 | — | **화면 용어 통일**·기록 삭제 후 번호 규칙·**인물표 작품 단위** | `725923e` |
-| — | **인물표 생성 진행 상태**: 변환과 같은 진행률·경과·남은 예상 시간 (화별 수집은 글자 수, 전체 정리는 화 수 기준) | (이번) |
+| — | **인물표 생성 진행 상태**: 변환과 같은 진행률·경과·남은 예상 시간 (화별 수집은 글자 수, 전체 정리는 화 수 기준) | `9d4bc93`·`2a51700` |
+| — | 지침서 현행화, 쓰지 않는 값 정리 | (이번) |
 
 - 테스트: pytest **175개 통과**
 - 오디오북 샘플 "당신이 옳다"(11~57쪽): 문장 나누기 **92.0%**·글자까지 87.6% 일치 (5.9)
-- 현재 AI 설정: **`AI_PROVIDER=claude-cli`** (Claude Code CLI, Pro 요금제) + **`CLAUDE_MODEL=claude-sonnet-5-5`**, **`SPEAKER_CONFIDENCE_THRESHOLD=0.85`** (2026-11-19 전환) — 비교 결과에 따라 선택 (7.5, 7.5.1)
+- 현재 AI 설정: **`AI_PROVIDER=claude-api`** (Anthropic Claude API, 토큰 과금 — 2026-11-20 전환) + **`CLAUDE_MODEL=claude-sonnet-5-5`**, **`SPEAKER_CONFIDENCE_THRESHOLD=0.85`** (2026-11-19 전환) — 모델·기준은 비교 결과에 따라 선택 (7.5, 7.5.1)
+  - 그 전에는 `claude-cli`(Claude Code CLI, Pro 요금제). 되돌리려면 `.env` 의 `AI_PROVIDER` 만 바꾸고 서버 재시작
 - 실제 AI 검증 (샘플 1권 기준)
   - 프롤로그: 화자 100% 일치, 효과음 분리 성공
   - 1화 "E급 헌터" — Claude: **확정(확신도 80%↑) 화자 정확도 97.5%**, 추정(`이름?`) 행 정확도 21% → 80% 기준이 "사람이 볼 행"을 잘 골라냄
@@ -93,9 +95,10 @@
 
 ### 2.4 Git 규칙
 
-- 지시서마다 브랜치를 만들어 작업한다. (예: `feature/004-script-editor`)
+- 현재는 **`main` 브랜치에 바로** 커밋·업로드한다. (큰 기능을 나눠 검토하고 싶으면 `feature/…` 브랜치를 만들어도 된다)
 - 커밋·병합·업로드(push)는 사용자가 요청할 때만 한다.
-- 커밋 전 확인: 테스트 통과, 민감 파일 제외 여부
+- 커밋 전 확인: 테스트 통과, 민감 파일 제외 여부, API 키가 변경 내용에 없는지
+- 커밋 후 `git status` 로 **빠진 파일이 없는지** 확인한다. (파일 이름을 바꾼 경우 특히 — 2026-11-20 한 번 빠져서 커밋을 두 번에 나눠 올림)
 - **절대 올리지 않는 것** (`.gitignore` 로 제외됨)
 
   | 대상 | 이유 |
@@ -117,7 +120,7 @@
 | OS | Ubuntu 26.04 (WSL2) — 지시서의 22.04와 다르지만 문제 없음. Windows·macOS 도 실행 스크립트로 지원 |
 | Python | 3.10 이상 (개발: 3.14, 가상환경 `.venv`) |
 | 주요 라이브러리 | FastAPI, Uvicorn, Jinja2, SQLAlchemy, python-docx, openpyxl, python-dotenv, anthropic, google-genai, openai |
-| AI 연동 | **Claude Code CLI (현재)** — Claude API·Gemini·ChatGPT 로 전환 가능 (7.3) |
+| AI 연동 | **Anthropic Claude API (현재)** — Claude Code CLI·Gemini·ChatGPT 로 전환 가능 (7.3) |
 
 ### 3.2 설치 (소스만 받아서 어느 PC에서나)
 
@@ -162,10 +165,11 @@ claude auth status
 - 개발용(코드 수정 시 자동 재시작):
 
 ```bash
-cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.main:app --reload --host 0.0.0.0 --port 8800
 ```
 
-- 접속: http://127.0.0.1:8000 (WSL 에서 실행해도 Windows 브라우저에서 같은 주소)
+- 접속: http://127.0.0.1:8800 (WSL 에서 실행해도 Windows 브라우저에서 같은 주소. `run.sh` 로 켜면 8000)
+- **주의**: `--reload` 로 켜 둔 채 `.py` 를 고치면 서버가 다시 시작되면서 **진행 중인 AI 변환·인물표 생성이 중단(실패)된다.** 코드 수정은 AI 작업이 없을 때 한다.
 - 종료: `Ctrl + C`
 - `--reload` 는 코드(.py) 변경은 자동 반영하지만 **`.env` 변경은 반영하지 않는다** → `.env` 를 고치면 서버 재시작
 
@@ -246,6 +250,8 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 
 ### 5.3 AI 대본 변환
 
+화면 순서: **최근 변환(진행 상태)** → **새 변환 시작**(범위·넣을 곳) → **변환 기록**(표)
+
 1. 상세 화면 "AI 대본 변환" → 변환 범위(시작 화 ~ 끝 화) 선택 → **[AI 대본 변환 시작]** → 확인창
 2. 진행 상태가 2초마다 갱신된다. (페이지 전체 새로고침 없이, 끝나면 한 번 새로고침해 결과 표시)
    - 표시: `42%` · `경과 1분 20초 · 남은 예상 약 2분 10초` · `1/2 구간 · 1. E급 헌터` · 속도 근거
@@ -274,7 +280,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
   - 저장해 둔 AI 결과(`conversion/job{id}.json`)를 다시 쓰므로 **AI 를 부르지 않는다** (비용 없음).
   - 여러 개를 고르면 **버전 하나로 함께** 반영하고, 같은 화는 나중 변환의 결과가 들어간다. (예: #1 의 1~2화 + #2 의 3화 → 1~3화 작업본)
   - 같은 화는 이 결과로 바뀌고, 바뀌기 전 상태는 버전으로 남는다. 직접 수정한 화가 있으면 '수정한 화 덮어쓰기' 체크 필요.
-  - 버전 메모: `AI 변환 #1, #2 결과 반영 (…)` → 들어간 곳 칸에 `작업본 1 · v4, 작업본 2 · v1` 처럼 모두 표시
+  - 버전 메모: `AI 변환 #1, #2 결과 반영 (…)` → 변환 기록의 '들어간 작업본' 칸에 `작업본 1, 작업본 3` 처럼 모두 표시 (누르면 그 작업본 칸으로 이동)
   - 결과가 없는 변환(실패 등)은 건너뛰고 알려 준다. AI 작업이 진행 중이면 [반영]이 잠긴다.
 - **[기록 삭제]**: 변환과 작업본은 항상 묶여 있으므로, 고른 변환 기록과 **그 결과가 들어간 작업본을 통째로** 지운다. (되돌릴 수 없음)
   - 작업본을 지우면 그 작업본의 모든 버전(직접 수정·XLSX 업로드 포함)과 **같은 작업본에 묶인 다른 변환 기록**도 함께 지운다.
@@ -337,7 +343,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 ### 5.6 버전
 
 - 자동 기록: AI 변환 반영, XLSX 업로드, 되돌리기, 덮어쓰기 직전 **자동 백업**
-  - AI 변환으로 만든 버전은 상세 화면에 `v5 AI 변환 #3 반영` 처럼 어느 변환의 결과인지 표시된다.
+  - 상세 화면 작업본 칸의 '저장된 버전' 목록(펼치기)에 `v5 · 변환 #3 반영 · 11-20 16:54` 처럼 어느 변환의 결과인지 표시된다.
 - 버전 번호는 **작업본마다** v1 부터 센다. (작업본 1 의 v3, 작업본 2 의 v1 …)
 - 수동 기록: 검증 화면 → 메모 입력 → **[현재 상태를 버전으로 저장]** (예: "1화 검수 완료")
 - **[되돌리기]**: 선택한 버전으로 작업본을 되돌린다. 되돌리기 직전 상태도 자동 백업된다.
@@ -505,10 +511,10 @@ AI 호출은 `app/services/llm/` 한 곳에 모여 있고, **`.env` 의 `AI_PROV
 
 | `AI_PROVIDER` | 공급자 | 과금 | 꼭 넣을 설정 |
 |---|---|---|---|
-| **`claude-cli`** (권장·현재) | Claude Code CLI | Claude 요금제(Pro/Max) 사용량 | `claude` 로그인 (요금제 계정) |
+| **`claude-cli`** (권장) | Claude Code CLI | Claude 요금제(Pro/Max) 사용량 | `claude` 로그인 (요금제 계정) |
 | `gemini` | Google Gemini API | 토큰 과금 (Google AI Studio) | `GEMINI_API_KEY`, `GEMINI_MODEL` — **결제 연결된 키** |
 | `openai` | OpenAI (ChatGPT) API | 토큰 과금 (OpenAI 플랫폼) | `OPENAI_API_KEY`, `OPENAI_MODEL` (아직 실제 시험 안 함) |
-| `claude-api` | Anthropic Claude API | 토큰 과금 (Console 크레딧) | `ANTHROPIC_API_KEY` (+필요 시 `ANTHROPIC_WORKSPACE_ID`) |
+| **`claude-api`** (현재) | Anthropic Claude API | 토큰 과금 (Console 크레딧) | `ANTHROPIC_API_KEY` (+필요 시 `ANTHROPIC_WORKSPACE_ID`) |
 
 **바꾸는 순서 (예: Claude → ChatGPT)**
 
@@ -593,7 +599,7 @@ AI 호출은 `app/services/llm/` 한 곳에 모여 있고, **`.env` 의 `AI_PROV
 | 효과음(E) | 정답 6 / 예측 7 | 정답 6 / 예측 6 | — |
 
 - **판단**: Gemini Flash 는 싸고 빠르지만 **틀린 행에도 높은 확신도**를 줘서(예: 첫 장면의 김 씨/박 씨 화자 뒤바뀜을 0.9 이상으로 확정) 검토 목록이 오류를 걸러 주지 못한다. 기준을 0.9·0.95 로 올려도 대부분 확정된다.
-- 그래서 현재는 **`claude-cli`** 를 쓴다. Gemini 를 다시 쓰려면 결제를 연결한 키로 `gemini-4-carbon` 을 같은 방법으로 시험한 뒤 결정한다.
+- 그래서 Claude 를 쓴다. (2026-11-19 까지 `claude-cli`, 2026-11-20 부터 `claude-api` — 같은 모델이라 결과 품질은 같고 과금 방식만 다름) Gemini 를 다시 쓰려면 결제를 연결한 키로 `gemini-4-carbon` 을 같은 방법으로 시험한 뒤 결정한다.
 - 측정 방법: `tools/evaluate_conversion.py` (9.2), 번호 엑스트라(`헌터1` 등)는 번호 매기기가 임의라 별도로 제외해 비교했다.
 - 시험 과정에서 Gemini 무료 등급 키로 1화 본문이 전송되었다 (무료 등급은 입력이 서비스 개선에 쓰일 수 있음).
 
@@ -630,7 +636,7 @@ AI 호출은 `app/services/llm/` 한 곳에 모여 있고, **`.env` 의 `AI_PROV
 ```
 audio-drama-platform/
 ├── app/
-│   ├── main.py                 # 앱 시작, 로그 설정, 시작 시 중단 작업 정리·이전 결과 이관
+│   ├── main.py                 # 앱 시작, 로그 설정, 시작 시 정리(중단 작업, 예전 기록 번호, 기록 지운 작업본, 남은 삭제 폴더)
 │   ├── config.py               # .env 설정 (AI 공급자별 설정 포함)
 │   ├── database.py             # SQLite 연결, 테이블 생성
 │   ├── models/
@@ -641,9 +647,10 @@ audio-drama-platform/
 │   │   ├── bible.py            # 인물표·장소표·줄거리 데이터 — DB 아님
 │   │   └── script.py           # 대본 행 데이터 (ScriptLine / Episode / Script) — DB 아님
 │   ├── routers/
-│   │   ├── projects.py         # 대시보드, 작품 등록·수정·상세, 변환 시작·중단
-│   │   ├── script.py           # 검증 화면, 편집 API, 다운로드·업로드, 버전, 배역 목록
-│   │   └── bible.py            # 인물표 화면, 저장 API, 생성·중단, 다운로드
+│   │   ├── projects.py         # 대시보드(선택 삭제), 작품 등록·수정·상세, 변환 시작·중단·진행 상태, 변환 기록 반영·삭제
+│   │   ├── script.py           # 검증 화면, 편집 API, 다운로드·업로드, 버전, 배역 목록 (작업본별 ?work=N)
+│   │   ├── bible.py            # 인물표 화면, 저장 API, 생성·중단·진행 상태, 다운로드
+│   │   └── audiobook.py        # 오디오북 대본·파일 나누기·수정본 업로드·백업
 │   ├── services/
 │   │   ├── file_service.py     # DOCX 검증·저장
 │   │   ├── project_service.py  # 작품 입력 검증·생성·수정·선택 삭제
@@ -656,23 +663,25 @@ audio-drama-platform/
 │   │   │   ├── openai_provider.py  # OpenAI(ChatGPT) API
 │   │   │   └── claude_provider.py  # Claude Code CLI / Anthropic API
 │   │   ├── ai_converter.py     # 대본 변환: 요청 구성, 결과 적용, 캐시, 중단
-│   │   ├── conversion_service.py # 변환 작업 실행(백그라운드)·진행률·작업본 반영
+│   │   ├── conversion_service.py # 변환 작업 실행(백그라운드)·진행률·남은 시간, 작업본 반영, 변환 기록 반영·삭제
 │   │   ├── job_numbering.py    # 작품별 작업 순번(변환 #N·생성 #N), 예전 기록 정리
-│   │   ├── script_store.py     # 작업본 저장·병합·버전·배역 일괄 변경
+│   │   ├── script_store.py     # 작업본(여러 개) 저장·병합·버전·배역 일괄 변경, 작품 전체 대본(인물표용)
 │   │   ├── xlsx_writer.py      # 대본 → XLSX (템플릿 서식)
 │   │   ├── xlsx_reader.py      # XLSX → 대본 (재업로드)
 │   │   ├── script_upload.py    # 업로드 미리보기(변경 비교)·적용
 │   │   ├── bible_generator.py  # 인물표·장소표·줄거리 생성 (화별 수집 → 전체 정리, 인용 검증)
-│   │   ├── bible_service.py    # 인물표 자료 저장·백업, 생성 작업 실행·중단
+│   │   ├── bible_service.py    # 인물표 자료 저장·백업, 생성 작업 실행·중단·진행률·남은 시간
 │   │   ├── bible_xlsx.py       # 인물표·장소표·줄거리/관계도 XLSX
-│   │   └── script_service.py   # 원고 분석 연결
+│   │   ├── script_service.py   # 원고 분석 연결
+│   │   └── audiobook_*.py      # 오디오북: 원고 정리(parser)·문장 분리(sentences)·대본(script)·XLSX·수정본 업로드·작업 관리(service)
 │   ├── resources/              # XLSX 템플릿, AI 지시문
 │   ├── templates/              # HTML 화면
-│   └── static/                 # CSS, JS (upload.js, script_editor.js, bible.js, dashboard.js)
+│   └── static/                 # CSS, JS (upload.js, script_editor.js, bible.js, dashboard.js, job_history.js 변환 기록, job_progress.js 진행 상태)
 ├── data/                       # (Git 제외) DB, 작품별 원고·작업본·변환 캐시
 ├── docs/                       # 이 지침서, 대본 가이드, samples/(Git 제외)
 ├── tools/
-│   ├── evaluate_conversion.py  # 샘플 대비 정확도 측정
+│   ├── evaluate_conversion.py  # 샘플 대비 정확도 측정 (오디오드라마)
+│   ├── evaluate_audiobook.py   # 샘플 대비 문장 나누기 일치율 (오디오북)
 │   └── list_models.py          # 공급자별 사용 가능한 모델 목록 (토큰 사용 없음)
 ├── tests/                      # pytest
 ├── setup.bat · run.bat · test.bat   # Windows 설치·실행·테스트 (.venv-win)
@@ -723,6 +732,9 @@ data/uploads/{작품ID}/
 - 두 번째: `conversion_jobs.seq / script_version`, `bible_jobs.seq` (작품별 작업 순번)
 - 세 번째: `conversion_jobs.work`, `bible_jobs.work`, `script_versions.work` (작업본 번호, 기존 기록은 기본값 1 = 작업본 1)
 - 네 번째: `conversion_jobs.deleted` (변환 기록에서 삭제함, 기본값 0)
+- 다섯 번째: 진행률·남은 시간 계산용 — `conversion_jobs.total_lines / done_lines / chunk_lines / chunk_started_at / ai_lines / ai_seconds`,
+  `bible_jobs.collect_total / collect_done / merge_units / step_kind / step_units / step_started_at / ai_collect_units / ai_collect_seconds / ai_merge_units / ai_merge_seconds`
+  (예전 기록은 0 → 속도 계산에서 빠짐)
   - 열만으로 안 되는 정리(예전 기록에 순번 붙이기, 버전 메모 고치기)는 `app/services/job_numbering.py` 가 서버 시작 시 한 번 한다.
     바꾸기 전에 DB 를 `data/app-backup-{날짜시각}.db` 로 복사해 둔다. (Git 제외)
 - 열 이름 변경·삭제는 이 방식으로 할 수 없으므로 따로 계획한다.
@@ -809,6 +821,8 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | 작품 삭제 시 "삭제하지 못했습니다" | 원고 등 작품 파일이 다른 프로그램(Word·탐색기 미리보기)에서 열려 있음 | 파일을 닫고 다시 삭제. 실패한 작품은 그대로 남아 있음 |
 | 작품 삭제 시 "진행 중인 작품 …개는 삭제하지 않았습니다" | AI 변환·인물표 생성 중 | 작업이 끝나거나 [중단] 후 다시 삭제 |
 | `data/app-backup-….db` 파일이 생김 | 작업 번호를 작품별 순번으로 바꾸기 전 자동 백업 (처음 한 번) | 작품 상세 화면의 번호가 맞는지 확인한 뒤에는 지워도 된다 |
+| 변환·인물표 생성이 갑자기 "실패(중단)" | 작업 중 서버가 다시 시작됨 (`--reload` 상태에서 `.py` 수정 등) | 다시 실행하면 끝난 구간·화는 캐시로 건너뛰고 이어서 진행 |
+| 남은 예상 시간이 실제와 많이 다름 | 그 모델의 첫 기록이라 기본 속도로 계산 | 첫 구간·화가 끝나면 실제 속도로 다시 계산, 다음부터는 지난 기록 사용 |
 | 데이터를 처음부터 다시 | — | 서버를 끄고 `data/app.db`, `data/uploads/` 를 **백업한 뒤** 정리 |
 
 ---
@@ -826,7 +840,7 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | AI는 주석만, 원문은 프로그램이 보존 | 원문 훼손 방지, 비용 절감, 검증 가능 |
 | 규칙 기반 화자 추론 대신 AI 확신도 80% 기준 | 웹소설은 화자가 거의 명시되지 않아 규칙으로 한계 |
 | AI 공급자 교체형 구조 (`AI_PROVIDER`) | 공급자를 바꿔도 변환·검증 로직은 그대로, `.env` 한 줄로 전환 |
-| 현재 공급자 `claude-cli` (006에서 Gemini 시험 후 복귀) | 1화 시험에서 Claude 의 확신도가 정확도와 잘 맞음, Gemini Flash 는 과신, Carbon 은 무료 등급 사용 불가 (7.5) |
+| 공급자 `claude-cli` (006에서 Gemini 시험 후 복귀) → 2026-11-20 `claude-api` 로 전환 | 1화 시험에서 Claude 의 확신도가 정확도와 잘 맞음, Gemini Flash 는 과신, Carbon 은 무료 등급 사용 불가 (7.5) |
 | 모델을 Opus 5.5 → **Sonnet 5.5** 로, 화자 확정 기준 0.8 → **0.85** (2026-11-19) | 기준 0.85 에서 Opus 와 같은 정확도(97.4%), 더 빠르고 요금제 사용량 적음. 0.8 에서는 엑스트라를 과신 (7.5.1) |
 | AI 근거 없는 노란 칸에 기준과 "AI 근거 없음" 메모 | AI 지시문을 바꾸지 않아 측정 결과·캐시를 그대로 유지 (7.2) |
 | Gemini 는 API 키 방식만 | Gemini CLI 의 구글 계정 로그인은 지원 종료 (7.4) |
@@ -835,7 +849,7 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | 실행 스크립트 + Windows 전용 가상환경 `.venv-win` | 소스만 받아 어느 PC에서나 실행, WSL 가상환경과 충돌 방지 |
 | CLI 호출 시 도구 전부 끔 | 원고 내용에 의한 명령 실행 위험 차단 |
 | 중단 = 현재 구간 끝낸 뒤 멈춤 | 이미 쓴 사용량의 결과를 살림 |
-| 작업본 1개 + 버전 기록 | 웹 수정·업로드·AI 결과를 한 곳에서 관리, 실수 복구 |
+| 작업본 + 버전 기록 | 웹 수정·업로드·AI 결과를 한 곳에서 관리, 실수 복구 |
 | **작업본 여러 개**: 변환 때 '새 작업본으로' / '작업본 N에 이어서' 선택 | 이전 작업을 지우지 않고 전체를 새로 하거나 이어서 할 수 있게 (사용자 요청). 대본 칸은 작업본 수만큼 |
 | 작업본 1 은 기존 `script/` 그대로, 새 작업본은 `script-N/` | 기존 파일을 옮기지 않음 (데이터 보호), 기존 주소도 그대로 |
 | 작업본 칸 제목은 변환 번호·범위 (`작업본 1 · 변환 #4 (1~2화) 반영`), 버전은 접힌 목록, 저장 후 고쳤으면 `+ 수정` | AI 대본 변환 칸과 같은 말(변환 #N·범위)로 맞춤 — 버전 번호까지 강조하면 변환 번호와 헛갈림 (사용자 요청) |
@@ -843,7 +857,7 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | 변환은 끝나면 고른 곳에 자동 반영 + 변환 기록에서 언제든 다시 [반영] | 바로 쓰는 흐름은 그대로 두고, 결과를 다른 작업본에 넣거나 새로 시작할 수 있게 (사용자 요청) |
 | 버전 ↔ 변환 연결은 버전 메모의 `AI 변환 #N` 으로 찾음 | 나중에 반영한 버전까지 별도 표 없이 연결 |
 | 변환 기록은 체크해서 반영·삭제, 여러 개 반영은 버전 1개 | 회차별로 나눠 변환한 결과를 골라 한 작업본으로 모으기 (사용자 요청) |
-| 변환 기록 삭제 = 목록·결과 파일 삭제, DB 행은 '삭제됨'으로 남김 | 지운 번호를 새 변환이 다시 쓰면 버전 메모의 `#N` 이 엉뚱한 변환을 가리킴 |
+| 변환 기록 삭제 = 목록·결과 파일 삭제, DB 행은 '삭제됨'으로 남김 | 속도(남은 시간) 계산용 기록 보존. 번호는 남은 마지막 번호 + 1 로 다시 쓴다 (작업본·메모가 함께 지워지므로 안전) |
 | 변환 기록 삭제 시 결과가 들어간 작업본도 통째로 삭제 (같은 작업본의 다른 기록 포함) | 변환과 작업본이 항상 묶인 구조 유지 — 기록 없는 작업본·작업본 없는 기록이 생기지 않게 |
 | 업로드는 미리보기 후 적용 | 잘못된 파일로 덮어쓰기 방지 |
 | 엑셀 업로드 시 화자 확인은 `?` 로만 판단 | 노란 칸에 이름을 채우면 확인 완료로 보는 게 자연스러움 |
@@ -865,6 +879,8 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | AI 작업 중인 작품은 삭제하지 않음 | 백그라운드 작업이 그 폴더와 DB 에 계속 씀 |
 | 작업 번호는 작품별 순번, 변환 → 작업본 버전 연결 | DB 번호는 모든 작품 공용이라 첫 변환이 #12 로 보여 혼란 (사용자 요청) |
 | 예전 기록은 서버 시작 시 한 번 정리, 바꾸기 전 DB 백업 | 버전 메모의 예전 번호까지 같은 순번으로 맞춤. 기존 기록을 고치므로 백업 |
+| 진행 상태: 행·글자 단위 진행률 + 지난 기록 기반 남은 시간, 2초마다 상태만 갱신 | 구간 단위 막대는 2분씩 멈춰 보임 (사용자 요청). 페이지 전체 새로고침 대신 상태 주소(JSON) |
+| 인물표·장소표·줄거리/관계도는 작품 단위, 모든 작업본의 화를 모아 생성 | 작업본별로 따로 만들 필요 없음 (사용자 요청). 같은 화는 최근에 고친 작업본 |
 
 ---
 
@@ -872,9 +888,9 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 
 0. **오디오북 2단계**: 웹 편집 화면(원본·읽을 내용 수정, 검토 표시 해제, 메모), 2차 체크리스트 읽기 변환(숫자·단위·기호·영어, 작품별 읽기 사전, 후보 선택), 2차 예시 200쌍 자동 테스트
 1. Windows 에서 `run.bat` 실행 확인 (한글 표시, 브라우저 자동 열림)
-2. 1권 나머지 화(2~10화) 변환 → 검증 화면으로 검토 → 인물표 다시 생성 (Claude 요금제 한도를 고려해 2~3화씩)
+2. 1권 나머지 화 변환 → 검증 화면으로 검토 → 인물표 다시 생성 (API 비용을 보며 2~3화씩, 화면의 비용·남은 시간 참고)
 3. 이름이 밝혀진 배역(`김 씨`→`김상식` 등) 정리: 배역 목록의 비슷한 이름 표시와 일괄 변경 활용
 4. **지시서 007 후보**: 캐릭터별 TTS 목소리 매핑 (인물표의 설명·성격을 목소리 선택 참고 자료로 활용) → 오디오 생성
 5. 인물표 XLSX 재업로드, 관계도 그림
 6. (선택) 결제 연결한 Gemini 키로 `gemini-4-carbon` 재시험, OpenAI 실제 시험
-7. 서비스로 확장할 때: API 방식 공급자(`claude-api` 등)로 전환, 사용자 인증 등 운영 요소 검토
+7. 서비스로 확장할 때: 사용자 인증, API 사용량 한도·비용 관리 등 운영 요소 검토 (공급자는 이미 API 방식)

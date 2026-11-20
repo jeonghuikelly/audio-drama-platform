@@ -17,9 +17,11 @@
 | 005 | **인물표·장소표·줄거리/관계도** 생성·편집·XLSX, 전체 검토 목록, 배역 목록 |
 | 006 | **AI 공급자 교체형 구조** (Claude·Gemini·ChatGPT), Windows/Linux 실행 스크립트 |
 | — | **작품 선택 삭제** — 작품 목록에서 체크한 작품과 관련 정보(원고·대본·변환 기록·인물표·오디오북 파일) 완전 삭제 |
-| — | **작업 번호 작품별 순번** — `변환 #N → 작업본 vM` 연결 표시, 인물표 `생성 #N` |
+| — | **작업 번호 작품별 순번** — 변환 `#N`·범위로 작업본과 연결 표시 (기록을 지우면 남은 마지막 번호 + 1, 없으면 #1), 인물표 `생성 #N` |
 | — | **작업본 여러 개** — 변환 때 '새 작업본으로' / '작업본 N에 이어서' 선택, 작업본마다 편집·버전·XLSX (`작업본 1 · 변환 #4 (1~2화) 반영`) |
 | — | **변환 기록** — 모든 변환을 목록으로, 체크한 변환 결과를 고른 작업본·새 작업본에 [반영](여러 개는 한 버전으로, AI 재호출 없음) 또는 [기록 삭제](결과가 들어간 작업본·같은 작업본의 기록도 함께 삭제) |
+| — | **진행 상태** — AI 대본 변환·인물표 생성의 진행률·경과·남은 예상 시간 (2초마다 갱신) |
+| — | **인물표 작품 단위** — 모든 작업본의 화를 모은 작품 전체 대본 기준으로 생성 |
 | 오디오북 1단계 | **작품 유형(오디오드라마/오디오북)**, 1차 원본 검수 규칙으로 원고 정리·문장 분리, 900행·쪽 단위 파일 분할, 샘플 서식 XLSX/ZIP, **수정본 XLSX 파일 단위 교체**·백업 되돌리기 |
 
 다음 단계: 오디오북 2단계(편집 화면, 숫자·영어 읽기 변환), 캐릭터별 TTS 목소리 매핑.
@@ -51,25 +53,28 @@ AI 기능(대본 변환, 인물표 생성)은 `.env` 의 **`AI_PROVIDER` 한 줄
 
 | `AI_PROVIDER` | 공급자 | 과금 | 준비 |
 |---|---|---|---|
-| **`claude-cli`** (권장·현재) | Claude Code CLI | Claude 요금제(Pro/Max) 사용량 | 터미널에서 `claude` → `/login` → **Claude account with subscription** |
-| `claude-api` | Anthropic Claude API | 토큰 과금 | `ANTHROPIC_API_KEY` |
+| **`claude-cli`** (권장) | Claude Code CLI | Claude 요금제(Pro/Max) 사용량 | 터미널에서 `claude` → `/login` → **Claude account with subscription** |
+| **`claude-api`** (현재) | Anthropic Claude API | 토큰 과금 | `ANTHROPIC_API_KEY` |
 | `gemini` | Google Gemini API | 토큰 과금 | `GEMINI_API_KEY`, `GEMINI_MODEL` (**결제 연결된 키 권장**) |
 | `openai` | OpenAI (ChatGPT) API | 토큰 과금 | `OPENAI_API_KEY`, `OPENAI_MODEL` |
 
 - 사용 가능한 모델 확인 (토큰 사용 없음): `python -m tools.list_models gemini` (또는 `openai`, `claude-api`)
 - 공급자를 바꾸면 1화만 먼저 변환해 품질을 확인하세요 → [지침서 7.3·7.5](docs/GUIDE.md)
 - 1화 시험 결과 요약: Claude 확정 화자 정확도 97.5% (불확실한 행을 노란색으로 잘 골라냄) / Gemini 3.8 Flash 81.8% (틀려도 확신도가 높아 검토 표시가 거의 안 됨) / Gemini 4 Carbon 은 무료 등급 키로 사용 불가
-- **현재 모델: Claude Sonnet 5.5** (`CLAUDE_MODEL=claude-sonnet-5-5`, 화자 확정 기준 `SPEAKER_CONFIDENCE_THRESHOLD=0.85`)
+- **현재: Anthropic Claude API + Claude Sonnet 5.5** (`CLAUDE_MODEL=claude-sonnet-5-5`, 화자 확정 기준 `SPEAKER_CONFIDENCE_THRESHOLD=0.85`)
   - 1화에서 Opus 5.5 와 같은 확정 정확도(97.4%)이고, 더 빠르며 요금제 사용량이 적습니다.
   - 기준을 0.8 로 두면 엑스트라를 과신하므로 0.85 를 씁니다 → [지침서 7.5.1](docs/GUIDE.md)
 
 ## 3. 개발용 실행 (코드 수정 시 자동 재시작)
 
 ```bash
-cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.main:app --reload --host 0.0.0.0 --port 8800
 ```
 
+접속: http://127.0.0.1:8800
+
 `--reload` 는 코드(.py)가 바뀌면 자동으로 다시 시작하지만 **`.env` 변경은 감지하지 못합니다** → `.env` 를 고치면 서버를 다시 시작하세요.
+**AI 변환·인물표 생성이 진행 중일 때 `.py` 를 고치면 서버가 다시 시작되며 그 작업이 중단됩니다.**
 
 ## 4. 테스트
 
