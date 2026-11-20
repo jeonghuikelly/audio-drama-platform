@@ -11,11 +11,12 @@ AI 대본 변환을 '새 작업본으로' 하면 번호가 하나 늘고, 기존
 import json
 import logging
 import shutil
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.models.script import SPEAKER_TYPES, Episode, Script, ScriptLine
@@ -175,6 +176,30 @@ def next_work(project_id: int) -> int:
     while script_dir(project_id, work).exists():
         work += 1
     return work
+
+
+def detach_work(project_id: int, work: int) -> Path | None:
+    """작업본 폴더를 삭제 대기 이름으로 옮긴다. (작업본 목록에서 바로 빠짐) 폴더가 없으면 None.
+
+    파일이 다른 프로그램에서 열려 있으면 (Windows) OSError 가 나고, 이때는 아무것도 바뀌지 않는다.
+    """
+    source = script_dir(project_id, work)
+    if not source.exists():
+        return None
+    target = source.with_name(f"{file_service.DELETING_PREFIX}{source.name}-{uuid.uuid4().hex[:8]}")
+    source.rename(target)
+    return target
+
+
+def restore_work(project_id: int, work: int, moved: Path | None) -> None:
+    """DB 정리가 실패했을 때 옮겨 둔 작업본 폴더를 되돌린다."""
+    if moved is not None:
+        moved.rename(script_dir(project_id, work))
+
+
+def delete_version_rows(db: Session, project_id: int, work: int) -> None:
+    """작업본의 버전 목록(DB)을 지운다. (commit 은 부르는 쪽에서)"""
+    db.execute(delete(ScriptVersion).where(ScriptVersion.project_id == project_id, ScriptVersion.work == work))
 
 
 def load_working(project_id: int, work: int = 1) -> WorkingScript | None:

@@ -115,6 +115,7 @@ def remove_project_dir(project_id: int) -> None:
 # 작품 폴더는 파일 하나씩 지우지 않고 '삭제 대기' 이름으로 한 번에 옮긴 뒤 지운다.
 # DB 가 지운 작품의 번호를 새 작품에 다시 쓰므로, 일부 파일만 남으면 새 작품에 섞이기 때문이다.
 _DELETING_PREFIX = ".deleting-"
+DELETING_PREFIX = _DELETING_PREFIX  # 작업본 폴더 삭제에도 씀 (script_store.detach_work)
 
 
 def detach_project_dir(project_id: int) -> Path | None:
@@ -146,10 +147,12 @@ def purge_dir(path: Path | None) -> None:
 
 
 def purge_leftovers() -> None:
-    """지우다 남은 삭제 대기 폴더를 정리한다. (서버 시작 시)"""
+    """지우다 남은 삭제 대기 폴더(작품·작업본)를 정리한다. (서버 시작 시)"""
     if not config.UPLOAD_DIR.exists():
         return
     for path in config.UPLOAD_DIR.glob(f"{_DELETING_PREFIX}*"):
+        purge_dir(path)
+    for path in config.UPLOAD_DIR.glob(f"*/{_DELETING_PREFIX}*"):  # 작품 안의 작업본 폴더 (변환 기록 삭제)
         purge_dir(path)
 
 

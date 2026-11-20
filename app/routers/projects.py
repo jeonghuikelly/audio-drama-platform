@@ -159,10 +159,12 @@ def _render_detail(
     job = None
     version_jobs, job_versions = {}, {}
     works, jobs = [], []
+    job_works, work_jobs = {}, {}
     if db is not None:
         job = conversion_service.latest_job(db, project.id)
         version_jobs, job_versions = conversion_service.version_links(db, project.id)
         works = script_store.work_cards(db, project.id)
+        job_works, work_jobs = conversion_service.work_links(db, project.id)
         jobs = [{"job": j, "stats": conversion_service.job_summary(j), "applied": job_versions.get(j.seq, []),
                  "can_apply": conversion_service.has_result(project.id, j)}
                 for j in conversion_service.list_jobs(db, project.id)]
@@ -206,6 +208,8 @@ def _render_detail(
             "edited_works": [c for c in works if c["edited_titles"]],  # 직접 수정한 화가 있는 작업본
             "next_work": script_store.next_work(project.id),
             "version_jobs": version_jobs,  # 작업본 번호 → {버전 번호 → 그 버전을 만든 변환 순번}
+            "job_works": job_works,  # 변환 순번 → 결과가 들어간 작업본 (기록을 지우면 함께 지워짐)
+            "work_jobs": work_jobs,  # 작업본 → 묶인 변환 순번
             "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영된 작업본·버전, 반영 가능 여부
             "notices": _conversion_notices(request),  # 반영·기록 삭제 결과 안내
             "bible": bible_service.bible_summary(bible_service.load_bible(project.id)),
@@ -237,7 +241,14 @@ def _conversion_notices(request: Request) -> list[tuple[str, str]]:
     if skipped := _seq_param(request, "skipped"):
         notices.append(("warn", f"변환 {label(skipped)} 은(는) 반영할 결과가 없어 건너뛰었습니다."))
     if removed := _seq_param(request, "jobs_deleted"):
-        notices.append(("success", f"변환 기록 {label(removed)} 을(를) 삭제했습니다. (작업본에 들어간 내용은 그대로)"))
+        works = _seq_param(request, "works_deleted")
+        extra = _seq_param(request, "jobs_extra")
+        text = f"변환 기록 {label(removed)} 을(를) 삭제했습니다."
+        if works:
+            text += f" 결과가 들어간 작업본 {', '.join(map(str, works))}도 함께 삭제했습니다."
+        if extra:
+            text += f" (같은 작업본의 변환 기록 {label(extra)} 포함)"
+        notices.append(("success", text))
     if busy := _seq_param(request, "jobs_busy"):
         notices.append(("warn", f"진행 중인 변환 {label(busy)} 은(는) 삭제하지 않았습니다."))
     if q.get("jobs_none") == "1":
@@ -315,7 +326,7 @@ def apply_conversions(
 @router.post("/projects/{project_id}/convert/delete", response_class=HTMLResponse)
 def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form(default=[]),
                        db: Session = Depends(get_db)):
-    """체크한 변환 기록 삭제 (저장된 AI 결과 파일도 지움, 작업본 내용은 그대로)."""
+    """체크한 변환 기록 삭제. 결과가 들어간 작업본(같은 작업본의 다른 기록 포함)도 통째로 지운다."""
     project = project_service.get_project(db, project_id)
     if project is None:
         return templates.TemplateResponse(
@@ -324,16 +335,19 @@ def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form
     if not seqs:
         return RedirectResponse(url=f"/projects/{project_id}?jobs_none=1#ai-convert", status_code=303)
     try:
-        deleted, busy = conversion_service.delete_jobs(db, project, seqs)
+        result = conversion_service.delete_jobs(db, project, seqs)
+    except ConversionStartError as exc:
+        logger.warning("변환 기록 삭제 안 함: project=%s 변환 %s: %s", project_id, seqs, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     except Exception:
         logger.exception("변환 기록 삭제 중 오류: project=%s 변환 %s", project_id, seqs)
         return _render_detail(request, project, db=db, error="변환 기록을 삭제하지 못했습니다. (logs/app.log 참고)",
                               status_code=500)
     params = {}
-    if deleted:
-        params["jobs_deleted"] = ",".join(map(str, deleted))
-    if busy:
-        params["jobs_busy"] = ",".join(map(str, busy))
+    for key, values in (("jobs_deleted", result.deleted), ("jobs_extra", result.extra),
+                        ("works_deleted", result.works), ("jobs_busy", result.busy)):
+        if values:
+            params[key] = ",".join(map(str, values))
     query = urlencode(params, safe=",")
     return RedirectResponse(url=f"/projects/{project_id}{'?' + query if query else ''}#ai-convert", status_code=303)
 

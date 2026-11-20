@@ -1,5 +1,5 @@
 """작업본 여러 개: 새 작업본으로 / 고른 작업본에 이어서 변환, 작업본마다 편집·버전·XLSX·업로드·인물표 기준,
-변환 기록에서 체크한 변환 반영·기록 삭제."""
+변환 기록에서 체크한 변환 반영·기록 삭제(결과가 들어간 작업본도 함께)."""
 import io
 import re
 from urllib.parse import unquote
@@ -12,7 +12,7 @@ from app.database import SessionLocal
 from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_COMPLETED, JOB_RUNNING, ConversionJob
 from app.models.script_version import ScriptVersion
-from app.services import ai_converter, bible_service, conversion_service, script_store
+from app.services import ai_converter, bible_service, conversion_service, file_service, script_store
 from app.services.ai_converter import Usage
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import _docx, entry
@@ -316,28 +316,87 @@ def test_apply_skips_or_rejects_jobs_without_result(client, two_works):
     assert script_store.list_works(pid) == [1, 2, 3]
 
 
-def test_delete_job_records(client, two_works, upload_dir):
+def test_delete_job_records_with_its_work(client, two_works, upload_dir):
+    """변환 #2 (→ 작업본 2) 기록을 지우면 작업본 2 도 통째로 지워진다. 작업본 1 과 캐시는 그대로."""
     pid = two_works
     result_file = conversion_service.conversion_dir(pid) / _job_row(pid, 2).result_filename
     cache_files = list((conversion_service.conversion_dir(pid) / "cache").glob("*.json"))
     assert result_file.exists() and cache_files
+    page = client.get(f"/projects/{pid}").text
+    assert 'value="2"' in page and 'data-works="2"' in page  # 확인 창에서 함께 지울 작업본을 보여주기 위한 정보
+    assert "data-work-jobs='{\"1\": [1], \"2\": [2]}'" in page
 
     res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2"]}, follow_redirects=False)
-    assert res.status_code == 303 and "jobs_deleted=2" in res.headers["location"]
+    assert res.status_code == 303
+    assert "jobs_deleted=2&works_deleted=2" in res.headers["location"]
     page = client.get(res.headers["location"]).text
-    assert "변환 기록 #2 을(를) 삭제했습니다." in page
+    assert "변환 기록 #2 을(를) 삭제했습니다. 결과가 들어간 작업본 2도 함께 삭제했습니다." in page
     assert "<strong>변환 기록</strong> 1건" in page and "<td><strong>#2</strong></td>" not in page
     assert "최근 작업: 변환 #1" in page  # 남은 기록 중 가장 최근
     assert not result_file.exists()  # 저장된 AI 결과는 지움
     assert all(f.exists() for f in cache_files)  # 캐시는 그대로 (다시 변환할 때 비용 절약)
-    assert _titles(pid, 2) == ["1. 시작", "2. 끝"]  # 작업본에 들어간 내용은 그대로
+    assert script_store.list_works(pid) == [1]  # 작업본 2 삭제, 작업본 1 은 그대로
+    assert not script_store.script_dir(pid, 2).exists()
+    assert not list((upload_dir / str(pid)).glob(".deleting-*"))  # 옮겨 둔 폴더도 지움
+    assert _versions(pid, 2) == [] and _versions(pid, 1) == [1]
+    assert _titles(pid, 1) == ["1. 시작"]
     job = _job_row(pid, 2)
     assert job.deleted and job.result_filename is None  # 번호가 다시 쓰이지 않도록 행은 남김
 
     res = _apply(client, pid, ["2"], "new")  # 지운 기록은 반영할 수 없음
     assert res.status_code == 400 and "변환 기록을 찾을 수 없습니다" in res.text
-    client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 1, "target": "1"})
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 1, "target": "new"})
     assert [s for s, *_ in _jobs(pid)] == [1, 2, 3]  # 새 변환은 #3 (지운 #2 번호를 다시 쓰지 않음)
+    assert script_store.list_works(pid) == [1, 2]  # 빈 번호 2 로 새 작업본
+    assert _versions(pid, 2) == [1]  # 지운 작업본 2 의 버전과 섞이지 않고 v1 부터
+
+
+def test_delete_cascades_to_other_records_and_works(client, two_works):
+    """작업본 1 에 #1·#3 이 있고, #1 을 새 작업본 3 에도 반영 → #3 을 지우면 작업본 1·3 과 #1 도 함께 지워진다."""
+    pid = two_works
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 2, "episode_to": 2, "target": "1"})  # #3 → 작업본 1
+    assert _apply(client, pid, ["1"], "new").status_code == 303  # #1 → 작업본 3
+    assert script_store.list_works(pid) == [1, 2, 3]
+    db = SessionLocal()
+    try:
+        job_works, work_jobs = conversion_service.work_links(db, pid)
+    finally:
+        db.close()
+    assert job_works == {1: [1, 3], 2: [2], 3: [1]} and work_jobs == {1: [1, 3], 2: [2], 3: [1]}
+
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["3"]}, follow_redirects=False)
+    assert "jobs_deleted=1,3&jobs_extra=1&works_deleted=1,3" in res.headers["location"]
+    page = client.get(res.headers["location"]).text
+    assert "결과가 들어간 작업본 1, 3도 함께 삭제했습니다. (같은 작업본의 변환 기록 #1 포함)" in page
+    assert script_store.list_works(pid) == [2]  # 작업본 2 (#2) 만 남음
+    assert _job_row(pid, 1).deleted and _job_row(pid, 3).deleted and not _job_row(pid, 2).deleted
+
+
+def test_failed_job_deletes_only_record_but_goes_with_its_work(client, two_works):
+    """결과가 들어가지 않은 (실패한) 변환은 기록만 지운다. 그 변환이 넣으려던 작업본을 지우면 함께 지워진다."""
+    pid = two_works
+    db = SessionLocal()
+    db.add_all([ConversionJob(project_id=pid, seq=3, work=1, status="failed", model="m", effort="medium"),
+                ConversionJob(project_id=pid, seq=4, work=2, status="failed", model="m", effort="medium")])
+    db.commit()
+    db.close()
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["3"]}, follow_redirects=False)
+    assert "jobs_deleted=3" in res.headers["location"] and "works_deleted" not in res.headers["location"]
+    assert script_store.list_works(pid) == [1, 2]
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2"]}, follow_redirects=False)
+    assert "jobs_deleted=2,4&jobs_extra=4&works_deleted=2" in res.headers["location"]
+    assert script_store.list_works(pid) == [1]
+
+
+def test_delete_all_works_resets_status(client, two_works):
+    pid = two_works
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["1", "2"]}, follow_redirects=False)
+    assert "works_deleted=1,2" in res.headers["location"]
+    assert script_store.list_works(pid) == []
+    page = client.get(f"/projects/{pid}").text
+    assert "원고 업로드 완료" in page  # 작업본이 없으면 'AI 대본 완료' 가 아님
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 1})  # 다시 변환하면 작업본 1 부터
+    assert script_store.list_works(pid) == [1] and _versions(pid, 1) == [1]
 
 
 def test_delete_skips_running_job_and_requires_selection(client, two_works):
@@ -346,10 +405,49 @@ def test_delete_skips_running_job_and_requires_selection(client, two_works):
     db.add(ConversionJob(project_id=pid, seq=3, work=1, status=JOB_RUNNING, model="m", effort="medium"))
     db.commit()
     db.close()
-    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["1", "3"]}, follow_redirects=False)
-    assert "jobs_deleted=1&jobs_busy=3" in res.headers["location"]
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2", "3"]}, follow_redirects=False)
+    assert "jobs_deleted=2&works_deleted=2&jobs_busy=3" in res.headers["location"]
     assert "진행 중인 변환 #3 은(는) 삭제하지 않았습니다." in client.get(res.headers["location"]).text
     assert not _job_row(pid, 3).deleted
+    # 작업본 1 은 진행 중인 #3 이 결과를 넣을 곳 → #1 을 지우면 작업본 1 을 지워야 하므로 아무것도 지우지 않음
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["1"]}, follow_redirects=False)
+    assert res.status_code == 400 and "진행 중인 변환 #3 이(가) 함께 지울 작업본(1)을 쓰고 있어" in res.text
+    assert not _job_row(pid, 1).deleted and script_store.list_works(pid) == [1]
     res = client.post(f"/projects/{pid}/convert/delete", data={}, follow_redirects=False)
     assert "jobs_none=1" in res.headers["location"]
     assert "변환 기록을 선택해 주세요." in client.get(res.headers["location"]).text
+
+
+def test_delete_blocked_while_bible_uses_work(client, two_works):
+    pid = two_works
+    db = SessionLocal()
+    db.add(BibleJob(project_id=pid, seq=1, work=2, status="running", model="m", effort="medium"))
+    db.commit()
+    db.close()
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2"]}, follow_redirects=False)
+    assert res.status_code == 400 and "인물표·장소표를 작업본 2 기준으로 생성하는 중" in res.text
+    assert script_store.list_works(pid) == [1, 2]
+
+
+def test_startup_purges_works_whose_records_were_deleted(client, two_works, upload_dir):
+    """예전 방식(기록만 삭제)으로 지운 기록의 작업본은 서버 시작 때 정리. 변환 없이 만든 작업본은 그대로."""
+    pid = two_works
+    db = SessionLocal()
+    job = db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid, ConversionJob.seq == 2)).one()
+    job.deleted = True  # 예전 방식: 기록만 지움
+    db.add(ConversionJob(project_id=pid, seq=3, work=2, status="failed", model="m", effort="medium"))
+    db.commit()
+    db.close()
+    other = script_store.script_dir(pid, 3)  # 변환 기록과 묶이지 않은 작업본 (예: 직접 만든 것)
+    other.mkdir(parents=True)
+    (other / "working.json").write_text((script_store.script_dir(pid, 1) / "working.json").read_text(encoding="utf-8"),
+                                        encoding="utf-8")
+    (upload_dir / str(pid) / ".deleting-script-9-abcd").mkdir()  # 지우다 남은 폴더
+
+    conversion_service.purge_orphan_works()
+    file_service.purge_leftovers()
+    assert script_store.list_works(pid) == [1, 3]
+    assert _versions(pid, 2) == [] and _job_row(pid, 3).deleted  # 작업본 2 에 넣으려던 실패 기록도 함께
+    assert not list((upload_dir / str(pid)).glob(".deleting-*"))
+    conversion_service.purge_orphan_works()  # 두 번 불러도 그대로
+    assert script_store.list_works(pid) == [1, 3]

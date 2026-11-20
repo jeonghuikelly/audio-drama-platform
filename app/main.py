@@ -51,6 +51,7 @@ async def lifespan(app: FastAPI):
     conversion_service.mark_interrupted_jobs()
     conversion_service.migrate_legacy_results()
     bible_service.mark_interrupted_jobs()
+    conversion_service.purge_orphan_works()  # 변환 기록을 모두 지운 작업본 정리
     file_service.purge_leftovers()  # 작품 삭제 때 다 지우지 못한 폴더가 있으면 다시 지움
     logger.info("서버 시작: DB=%s, 업로드 폴더=%s", config.DATABASE_PATH, config.UPLOAD_DIR)
     yield

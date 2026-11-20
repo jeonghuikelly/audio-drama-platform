@@ -190,7 +190,7 @@
   {% set busy = (job and job.is_active) or (bible_job and bible_job.is_active) %}
   <details class="job-history" open>
     <summary><strong>변환 기록</strong> {{ jobs|length }}건 — 체크한 변환의 결과를 작업본에 [반영]하거나 기록을 [삭제]할 수 있습니다. (반영은 AI 를 다시 부르지 않음)</summary>
-    <form method="post" action="/projects/{{ project.id }}/convert/apply" data-job-form>
+    <form method="post" action="/projects/{{ project.id }}/convert/apply" data-job-form data-work-jobs='{{ work_jobs|tojson }}'>
       <div class="job-toolbar">
         <span>선택한 변환을</span>
         <select name="target" aria-label="반영할 곳" data-job-target>
@@ -203,7 +203,8 @@
         <span class="muted">·</span>
         <button class="btn btn-small btn-danger" type="submit" formaction="/projects/{{ project.id }}/convert/delete"
                 data-job-action="delete" disabled>기록 삭제</button>
-        <span class="hint">여러 개를 고르면 하나의 버전으로 함께 반영되고, 같은 화는 나중 변환 결과가 들어갑니다.</span>
+        <span class="hint">여러 개를 고르면 하나의 버전으로 함께 반영되고, 같은 화는 나중 변환 결과가 들어갑니다.
+          기록을 삭제하면 결과가 들어간 작업본(모든 버전·직접 수정 포함)과 그 작업본의 다른 기록도 함께 삭제됩니다.</span>
       </div>
       <div class="table-wrap">
         <table class="table job-table">
@@ -215,7 +216,7 @@
           {% for row in jobs %}{% set j = row.job %}{% set st = row.stats %}
             <tr>
               <td class="col-check"><input type="checkbox" name="seqs" value="{{ j.seq }}"
-                     data-has-result="{{ 1 if row.can_apply else 0 }}" aria-label="변환 #{{ j.seq }} 선택"
+                     data-has-result="{{ 1 if row.can_apply else 0 }}" data-works="{{ job_works.get(j.seq, [])|join(',') }}" aria-label="변환 #{{ j.seq }} 선택"
                      {% if j.is_active %}disabled title="진행 중인 변환은 고를 수 없습니다"{% endif %}></td>
               <td><strong>#{{ j.seq }}</strong></td>
               <td><span class="badge badge-job-{{ j.status }}">{{ j.status_label }}</span></td>

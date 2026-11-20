@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import threading
+from dataclasses import dataclass, field
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -260,27 +261,156 @@ def apply_results(db: Session, project: Project, seqs: list[int], target: str | 
     return version, applied, skipped
 
 
-def delete_jobs(db: Session, project: Project, seqs: list[int]) -> tuple[list[int], list[int]]:
-    """고른 변환 기록을 지운다. 목록에서 빼고, 저장해 둔 AI 결과 파일(job{id}.json)도 지운다.
+@dataclass
+class JobDeleteResult:
+    deleted: list[int] = field(default_factory=list)  # 지운 변환 순번 (함께 지운 것 포함)
+    extra: list[int] = field(default_factory=list)  # 고르지 않았지만 같은 작업본이라 함께 지운 순번
+    works: list[int] = field(default_factory=list)  # 함께 지운 작업본 번호
+    busy: list[int] = field(default_factory=list)  # 진행 중이라 남긴 순번 (고른 것 중)
 
-    - 작업본에 이미 들어간 내용과 AI 캐시(conversion/cache, 다시 변환할 때 비용 절약)는 그대로 둔다.
-    - 번호가 다시 쓰이지 않도록 DB 행은 지우지 않고 '삭제됨'으로 표시한다.
-    반환: (지운 순번, 진행 중이라 남긴 순번)
+
+def work_links(db: Session, project_id: int) -> tuple[dict[int, list[int]], dict[int, list[int]]]:
+    """변환 기록 ↔ 작업본 (지우지 않은 기록, 지금 있는 작업본만). 기록을 지울 때 함께 지울 작업본을 찾는 데 씀.
+
+    반환: (변환 순번 → 결과가 들어간 작업본, 작업본 → 그 작업본과 묶인 변환 순번)
+    작업본과 묶인 변환 = 결과가 들어간 변환(버전 메모 'AI 변환 #N') + 그 작업본에 넣으려던 변환(실패·중단 등)
+    실패해서 들어간 결과가 없는 변환은 기록만 지운다. (작업본을 끌고 가지 않음)
     """
-    deleted, busy = [], []
-    for job in _selected_jobs(db, project.id, seqs):
-        if job.is_active:
-            busy.append(job.seq)
-            continue
-        if job.result_filename:
-            (conversion_dir(project.id) / job.result_filename).unlink(missing_ok=True)
-            job.result_filename = None
-        job.deleted = True
-        deleted.append(job.seq)
-    db.commit()
-    if deleted:
-        logger.info("변환 기록 삭제: project=%s 변환 %s (진행 중이라 남김 %s)", project.id, seq_label(deleted), busy)
-    return deleted, busy
+    works = set(script_store.list_works(project_id))
+    _, by_job = version_links(db, project_id)
+    job_works: dict[int, list[int]] = {}
+    work_jobs: dict[int, set[int]] = {w: set() for w in works}
+    for job in db.scalars(select(ConversionJob).where(ConversionJob.project_id == project_id,
+                                                      ConversionJob.deleted.is_(False))):
+        linked = sorted({w for w, _ in by_job.get(job.seq, []) if w in works})
+        job_works[job.seq] = linked
+        for w in linked:
+            work_jobs[w].add(job.seq)
+        if job.work in works:
+            work_jobs[job.work].add(job.seq)
+    return job_works, {w: sorted(seqs) for w, seqs in work_jobs.items()}
+
+
+def _cascade(seqs: list[int], job_works: dict[int, list[int]], work_jobs: dict[int, list[int]]) -> tuple[set[int], set[int]]:
+    """고른 변환 → 결과가 들어간 작업본 → 그 작업본의 다른 변환 → … 을 끝까지 따라간다. 반환: (변환 순번, 작업본)"""
+    jobs, works = set(seqs), set()
+    queue = list(seqs)
+    while queue:
+        for work in job_works.get(queue.pop(), []):
+            if work in works:
+                continue
+            works.add(work)
+            for other in work_jobs.get(work, []):
+                if other not in jobs:
+                    jobs.add(other)
+                    queue.append(other)
+    return jobs, works
+
+
+def _remove(db: Session, project: Project, works: set[int], jobs: list[ConversionJob]) -> None:
+    """작업본(폴더·버전)과 변환 기록(결과 파일)을 함께 지운다. 작업본 폴더를 먼저 옮겨 두고, DB 가 실패하면 되돌린다."""
+    moved: dict[int, Path | None] = {}
+    try:
+        for work in sorted(works):
+            moved[work] = script_store.detach_work(project.id, work)
+    except OSError as exc:
+        for work, path in moved.items():
+            script_store.restore_work(project.id, work, path)
+        raise ConversionStartError(
+            "작업본 파일이 다른 프로그램에서 열려 있어 삭제하지 못했습니다. 닫은 뒤 다시 시도해 주세요."
+        ) from exc
+    result_files = []
+    try:
+        for work in works:
+            script_store.delete_version_rows(db, project.id, work)
+        for job in jobs:
+            if job.result_filename:
+                result_files.append(conversion_dir(project.id) / job.result_filename)
+                job.result_filename = None
+            job.deleted = True  # 번호가 다시 쓰이지 않도록 행은 남김
+        if not script_store.list_works(project.id) and project.status == STATUS_CONVERTED:
+            project.status = STATUS_UPLOADED
+        db.commit()
+    except Exception:
+        db.rollback()
+        for work, path in moved.items():
+            script_store.restore_work(project.id, work, path)
+        raise
+    for path in moved.values():
+        file_service.purge_dir(path)
+    for path in result_files:
+        path.unlink(missing_ok=True)
+
+
+def delete_jobs(db: Session, project: Project, seqs: list[int]) -> JobDeleteResult:
+    """고른 변환 기록을 지운다. 변환과 작업본은 묶여 있으므로 결과가 들어간 작업본도 통째로 지운다.
+
+    - 작업본을 지우면 그 작업본의 모든 버전(직접 수정한 내용 포함)과, 같은 작업본에 묶인 다른 변환 기록도 함께 지운다.
+    - 저장된 AI 결과 파일(job{id}.json)은 지우고, AI 캐시(conversion/cache, 다시 변환할 때 비용 절약)는 남긴다.
+    - 번호가 다시 쓰이지 않도록 DB 행은 지우지 않고 '삭제됨'으로 표시한다.
+    - 고른 변환이 진행 중이면 그것만 남긴다. 함께 지울 작업본을 진행 중인 AI 작업이 쓰고 있으면 아무것도 지우지 않는다.
+    """
+    selected = _selected_jobs(db, project.id, seqs)
+    result = JobDeleteResult(busy=[j.seq for j in selected if j.is_active])
+    chosen = [j.seq for j in selected if not j.is_active]
+    if not chosen:
+        return result
+    job_works, work_jobs = work_links(db, project.id)
+    seq_set, works = _cascade(chosen, job_works, work_jobs)
+    rows = _selected_jobs(db, project.id, sorted(seq_set))
+    if blocking := [j.seq for j in rows if j.is_active]:
+        raise ConversionStartError(
+            f"진행 중인 변환 {seq_label(blocking)} 이(가) 함께 지울 작업본({', '.join(map(str, sorted(works)))})을 쓰고 있어 "
+            "삭제하지 않았습니다. 변환이 끝나거나 중단된 뒤 다시 시도해 주세요."
+        )
+    from app.services import bible_service  # 순환 import 방지
+    bible_job = bible_service.latest_job(db, project.id)
+    if bible_job is not None and bible_job.is_active and bible_job.work in works:
+        raise ConversionStartError(
+            f"인물표·장소표를 작업본 {bible_job.work} 기준으로 생성하는 중이라 삭제하지 않았습니다. 생성이 끝난 뒤 다시 시도해 주세요."
+        )
+    _remove(db, project, works, rows)
+    result.deleted = sorted(seq_set)
+    result.extra = sorted(seq_set - set(chosen))
+    result.works = sorted(works)
+    logger.info("변환 기록 삭제: project=%s 변환 %s (함께 %s) 작업본 %s (진행 중이라 남김 %s)",
+                project.id, seq_label(chosen), seq_label(result.extra) or "-", result.works, result.busy)
+    return result
+
+
+def purge_orphan_works() -> None:
+    """변환 기록을 모두 지운 작업본을 정리한다. (서버 시작 시)
+
+    작업본에 결과가 들어간 변환이 있었는데 그 기록이 모두 삭제된 경우만 지운다.
+    (변환 없이 만든 작업본은 건드리지 않음. 그 작업본에 넣으려던 실패 기록도 함께 지움)
+    """
+    db = SessionLocal()
+    try:
+        for project in db.scalars(select(Project)).all():
+            works = script_store.list_works(project.id)
+            if not works:
+                continue
+            by_work, _ = version_links(db, project.id)
+            live = list(db.scalars(select(ConversionJob).where(ConversionJob.project_id == project.id,
+                                                               ConversionJob.deleted.is_(False))))
+            live_seqs = {j.seq for j in live}
+            orphans = set()
+            for work in works:
+                linked = {int(n) for label in by_work.get(work, {}).values() for n in re.findall(r"\d+", label)}
+                if linked and not linked & live_seqs and not any(j.is_active and j.work == work for j in live):
+                    orphans.add(work)
+            if not orphans:
+                continue
+            jobs = [j for j in live if j.work in orphans]
+            try:
+                _remove(db, project, orphans, jobs)
+            except Exception:
+                logger.exception("기록을 지운 작업본 정리 실패: project=%s 작업본 %s", project.id, sorted(orphans))
+                continue
+            logger.info("기록을 모두 지운 작업본 정리: project=%s 작업본 %s (함께 지운 기록 %s)",
+                        project.id, sorted(orphans), seq_label(sorted(j.seq for j in jobs)) or "-")
+    finally:
+        db.close()
 
 
 def launch(job_id: int) -> None:
