@@ -207,7 +207,7 @@ def _render_detail(
             "next_work": script_store.next_work(project.id),
             "version_jobs": version_jobs,  # 작업본 번호 → {버전 번호 → 그 버전을 만든 변환 순번}
             "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영된 작업본·버전, 반영 가능 여부
-            "applied": _applied_message(request),
+            "notices": _conversion_notices(request),  # 반영·기록 삭제 결과 안내
             "bible": bible_service.bible_summary(bible_service.load_bible(project.id)),
             "bible_job": bible_job,
             "bible_job_summary": bible_service.job_summary(bible_job),
@@ -219,12 +219,30 @@ def _render_detail(
     )
 
 
-def _applied_message(request: Request) -> str:
-    """반영 후 안내 (?applied=3&work=2&v=1 → '변환 #3 결과를 작업본 2 · v1 에 반영했습니다.')"""
+def _seq_param(request: Request, key: str) -> list[int]:
+    """주소의 변환 순번 목록 (?applied=1,3 → [1, 3]). 형식이 틀리면 빈 목록."""
+    raw = request.query_params.get(key, "")
+    parts = raw.split(",") if raw else []
+    return [int(p) for p in parts] if parts and all(p.isdigit() for p in parts) else []
+
+
+def _conversion_notices(request: Request) -> list[tuple[str, str]]:
+    """변환 기록 반영·삭제 결과 안내: [(종류 success/warn, 문구), …]"""
     q = request.query_params
-    if not all(q.get(k, "").isdigit() for k in ("applied", "work", "v")):
-        return ""
-    return f"변환 #{q['applied']} 결과를 작업본 {q['work']} · v{q['v']} 에 반영했습니다."
+    label = conversion_service.seq_label
+    notices = []
+    applied = _seq_param(request, "applied")
+    if applied and q.get("work", "").isdigit() and q.get("v", "").isdigit():
+        notices.append(("success", f"변환 {label(applied)} 결과를 작업본 {q['work']} · v{q['v']} 에 반영했습니다."))
+    if skipped := _seq_param(request, "skipped"):
+        notices.append(("warn", f"변환 {label(skipped)} 은(는) 반영할 결과가 없어 건너뛰었습니다."))
+    if removed := _seq_param(request, "jobs_deleted"):
+        notices.append(("success", f"변환 기록 {label(removed)} 을(를) 삭제했습니다. (작업본에 들어간 내용은 그대로)"))
+    if busy := _seq_param(request, "jobs_busy"):
+        notices.append(("warn", f"진행 중인 변환 {label(busy)} 은(는) 삭제하지 않았습니다."))
+    if q.get("jobs_none") == "1":
+        notices.append(("error", "변환 기록을 선택해 주세요."))
+    return notices
 
 
 def _type_locked(project, db: Session | None) -> bool:
@@ -263,31 +281,61 @@ def start_conversion(
     return RedirectResponse(url=f"/projects/{project_id}#ai-convert", status_code=303)
 
 
-@router.post("/projects/{project_id}/convert/{seq}/apply", response_class=HTMLResponse)
-def apply_conversion(
+@router.post("/projects/{project_id}/convert/apply", response_class=HTMLResponse)
+def apply_conversions(
     project_id: int,
-    seq: int,
     request: Request,
+    seqs: list[int] = Form(default=[]),  # 변환 기록에서 체크한 변환 순번
     target: str = Form(""),  # "new" = 새 작업본으로, "2" = 작업본 2 에
     confirm_overwrite: str = Form(""),
     db: Session = Depends(get_db),
 ):
-    """끝난 변환의 결과를 고른 작업본에 반영 (AI 를 다시 부르지 않음)."""
+    """체크한 변환(끝난 것)의 결과를 고른 작업본에 반영 (AI 를 다시 부르지 않음)."""
     project = project_service.get_project(db, project_id)
     if project is None:
         return templates.TemplateResponse(
             request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
         )
     try:
-        version = conversion_service.apply_result(db, project, seq, target, confirm_overwrite=confirm_overwrite == "1")
+        version, applied, skipped = conversion_service.apply_results(
+            db, project, seqs, target, confirm_overwrite=confirm_overwrite == "1")
     except ConversionStartError as exc:
-        logger.warning("변환 결과 반영 실패: project=%s 변환 #%s: %s", project_id, seq, exc)
+        logger.warning("변환 결과 반영 실패: project=%s 변환 %s: %s", project_id, seqs, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     except Exception:
-        logger.exception("변환 결과 반영 중 오류: project=%s 변환 #%s", project_id, seq)
+        logger.exception("변환 결과 반영 중 오류: project=%s 변환 %s", project_id, seqs)
         return _render_detail(request, project, db=db, error="반영하지 못했습니다. (logs/app.log 참고)", status_code=500)
-    return RedirectResponse(url=f"/projects/{project_id}?applied={seq}&work={version.work}&v={version.version}#working-script",
+    params = {"applied": ",".join(map(str, applied)), "work": version.work, "v": version.version}
+    if skipped:
+        params["skipped"] = ",".join(map(str, skipped))
+    return RedirectResponse(url=f"/projects/{project_id}?{urlencode(params, safe=',')}#working-script",
                             status_code=303)
+
+
+@router.post("/projects/{project_id}/convert/delete", response_class=HTMLResponse)
+def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form(default=[]),
+                       db: Session = Depends(get_db)):
+    """체크한 변환 기록 삭제 (저장된 AI 결과 파일도 지움, 작업본 내용은 그대로)."""
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    if not seqs:
+        return RedirectResponse(url=f"/projects/{project_id}?jobs_none=1#ai-convert", status_code=303)
+    try:
+        deleted, busy = conversion_service.delete_jobs(db, project, seqs)
+    except Exception:
+        logger.exception("변환 기록 삭제 중 오류: project=%s 변환 %s", project_id, seqs)
+        return _render_detail(request, project, db=db, error="변환 기록을 삭제하지 못했습니다. (logs/app.log 참고)",
+                              status_code=500)
+    params = {}
+    if deleted:
+        params["jobs_deleted"] = ",".join(map(str, deleted))
+    if busy:
+        params["jobs_busy"] = ",".join(map(str, busy))
+    query = urlencode(params, safe=",")
+    return RedirectResponse(url=f"/projects/{project_id}{'?' + query if query else ''}#ai-convert", status_code=303)
 
 
 @router.post("/projects/{project_id}/convert/cancel", response_class=HTMLResponse)

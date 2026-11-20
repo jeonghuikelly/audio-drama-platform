@@ -6,7 +6,7 @@
 {% if created %}<div class="alert alert-success">작품이 등록되었습니다.</div>{% endif %}
 {% if uploaded %}<div class="alert alert-success">원고가 업로드되었습니다.</div>{% endif %}
 {% if updated %}<div class="alert alert-success">작품 정보가 수정되었습니다.</div>{% endif %}
-{% if applied %}<div class="alert alert-success">{{ applied }}</div>{% endif %}
+{% for kind, message in notices %}<div class="alert alert-{{ kind }}" {% if kind == "error" %}role="alert"{% endif %}>{{ message }}</div>{% endfor %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 <div class="page-head">
@@ -189,38 +189,51 @@
   {% if jobs %}
   {% set busy = (job and job.is_active) or (bible_job and bible_job.is_active) %}
   <details class="job-history" open>
-    <summary><strong>변환 기록</strong> {{ jobs|length }}건 — 끝난 변환의 결과는 [반영]으로 다른 작업본에 넣거나 새 작업본으로 만들 수 있습니다. (AI 를 다시 부르지 않음)</summary>
-    <div class="table-wrap">
-      <table class="table job-table">
-        <thead><tr><th>변환</th><th>상태</th><th>범위</th><th>시작</th><th>들어간 곳</th><th>화자 확정·추정·미상</th><th>비용</th><th>반영</th></tr></thead>
-        <tbody>
-        {% for row in jobs %}{% set j = row.job %}{% set st = row.stats %}
-          <tr>
-            <td><strong>#{{ j.seq }}</strong></td>
-            <td><span class="badge badge-job-{{ j.status }}">{{ j.status_label }}</span></td>
-            <td>{{ j.episode_from }}~{{ j.episode_to }}화</td>
-            <td>{{ j.created_at.strftime("%m-%d %H:%M") }}</td>
-            <td>{% if row.applied %}{% for w, v in row.applied %}작업본 {{ w }} · v{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
-              {% elif j.is_active %}→ 작업본 {{ j.work }} (진행 중){% else %}<span class="muted">변경 없음</span>{% endif %}</td>
-            <td>{% if st.speaker_lines %}{{ st.speaker_confirmed }}·{{ st.speaker_guessed }}·{{ st.speaker_unknown }}{% else %}-{% endif %}</td>
-            <td>${{ "%.3f"|format(j.cost_usd) }}</td>
-            <td>{% if row.can_apply and not busy %}
-              <form method="post" action="/projects/{{ project.id }}/convert/{{ j.seq }}/apply" class="apply-form"
-                    onsubmit="return confirm('변환 #{{ j.seq }} 결과({{ j.episode_from }}~{{ j.episode_to }}화)를 고른 곳에 반영합니다. 같은 화는 이 결과로 바뀌고, 바뀌기 전 상태는 버전으로 남습니다. 진행할까요?');">
-                <select name="target" aria-label="반영할 곳">
-                  {% for c in works|reverse %}<option value="{{ c.work }}">작업본 {{ c.work }}에</option>{% endfor %}
-                  <option value="new">새 작업본으로 (작업본 {{ next_work }})</option>
-                </select>
-                {% if edited_works %}<label class="check inline-check"><input type="checkbox" name="confirm_overwrite" value="1"> 수정한 화 덮어쓰기</label>{% endif %}
-                <button class="btn btn-small" type="submit">반영</button>
-              </form>
-            {% else %}<span class="muted">-</span>{% endif %}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </div>
+    <summary><strong>변환 기록</strong> {{ jobs|length }}건 — 체크한 변환의 결과를 작업본에 [반영]하거나 기록을 [삭제]할 수 있습니다. (반영은 AI 를 다시 부르지 않음)</summary>
+    <form method="post" action="/projects/{{ project.id }}/convert/apply" data-job-form>
+      <div class="job-toolbar">
+        <span>선택한 변환을</span>
+        <select name="target" aria-label="반영할 곳" data-job-target>
+          {% for c in works|reverse %}<option value="{{ c.work }}">작업본 {{ c.work }}에</option>{% endfor %}
+          <option value="new">새 작업본으로 (작업본 {{ next_work }})</option>
+        </select>
+        {% if edited_works %}<label class="check inline-check"><input type="checkbox" name="confirm_overwrite" value="1"> 수정한 화 덮어쓰기</label>{% endif %}
+        <button class="btn btn-small btn-primary" type="submit" data-job-action="apply" disabled
+                {% if busy %}data-locked="1" title="AI 작업이 끝난 뒤 반영할 수 있습니다"{% endif %}>반영</button>
+        <span class="muted">·</span>
+        <button class="btn btn-small btn-danger" type="submit" formaction="/projects/{{ project.id }}/convert/delete"
+                data-job-action="delete" disabled>기록 삭제</button>
+        <span class="hint">여러 개를 고르면 하나의 버전으로 함께 반영되고, 같은 화는 나중 변환 결과가 들어갑니다.</span>
+      </div>
+      <div class="table-wrap">
+        <table class="table job-table">
+          <thead><tr>
+            <th class="col-check"><input type="checkbox" data-check-all title="전체 선택" aria-label="전체 선택"></th>
+            <th>변환</th><th>상태</th><th>범위</th><th>시작</th><th>들어간 곳</th><th>화자 확정·추정·미상</th><th>비용</th>
+          </tr></thead>
+          <tbody>
+          {% for row in jobs %}{% set j = row.job %}{% set st = row.stats %}
+            <tr>
+              <td class="col-check"><input type="checkbox" name="seqs" value="{{ j.seq }}"
+                     data-has-result="{{ 1 if row.can_apply else 0 }}" aria-label="변환 #{{ j.seq }} 선택"
+                     {% if j.is_active %}disabled title="진행 중인 변환은 고를 수 없습니다"{% endif %}></td>
+              <td><strong>#{{ j.seq }}</strong></td>
+              <td><span class="badge badge-job-{{ j.status }}">{{ j.status_label }}</span></td>
+              <td>{{ j.episode_from }}~{{ j.episode_to }}화</td>
+              <td>{{ j.created_at.strftime("%m-%d %H:%M") }}</td>
+              <td>{% if row.applied %}{% for w, v in row.applied %}작업본 {{ w }} · v{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
+                {% elif j.is_active %}→ 작업본 {{ j.work }} (진행 중){% else %}<span class="muted">변경 없음</span>{% endif %}
+                {% if not row.can_apply and not j.is_active %}<span class="muted small-text">(반영할 결과 없음)</span>{% endif %}</td>
+              <td>{% if st.speaker_lines %}{{ st.speaker_confirmed }}·{{ st.speaker_guessed }}·{{ st.speaker_unknown }}{% else %}-{% endif %}</td>
+              <td>${{ "%.3f"|format(j.cost_usd) }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </form>
   </details>
+  <script src="/static/js/job_history.js"></script>
   {% endif %}
 
   {% if backend_problem %}
@@ -279,7 +292,7 @@
           <strong class="work-title">작업본 {{ c.work }}{% if c.latest %} · v{{ c.latest.version }}{% endif %}</strong>
           {% if c.modified and c.latest %}<span class="badge badge-modified" title="마지막 버전 저장 이후 고친 내용이 있습니다">+ 수정</span>{% endif %}
           {% if c.latest %}{% set jseq = jobs_of.get(c.latest.version) %}
-            <span class="muted">{% if jseq %}AI 변환 #{{ jseq }} 반영{% else %}{{ c.latest.source_label }}{% endif %}
+            <span class="muted">{% if jseq %}AI 변환 {{ jseq }} 반영{% else %}{{ c.latest.source_label }}{% endif %}
               · {{ c.latest.created_at.strftime("%m-%d %H:%M") }}{% if c.latest.source == "web" and c.latest.note %} · {{ c.latest.note }}{% endif %}</span>
           {% endif %}
         </div>
@@ -290,7 +303,7 @@
           <p class="hint">v{{ c.latest.version }} 저장 이후 고친 내용이 있습니다. 검증 화면에서 '현재 상태를 버전으로 저장'하면 v{{ c.latest.version + 1 }} 이 됩니다.</p>
         {% endif %}
         {% if c.versions %}
-          <p class="hint">최근 버전: {% for v in c.versions %}{% set vj = jobs_of.get(v.version) %}v{{ v.version }} {% if vj %}AI 변환 #{{ vj }} 반영{% else %}{{ v.source_label }}{% endif %}({{ v.created_at.strftime("%m-%d %H:%M") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
+          <p class="hint">최근 버전: {% for v in c.versions %}{% set vj = jobs_of.get(v.version) %}v{{ v.version }} {% if vj %}AI 변환 {{ vj }} 반영{% else %}{{ v.source_label }}{% endif %}({{ v.created_at.strftime("%m-%d %H:%M") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
         {% endif %}
       </div>
       <div class="btn-row">

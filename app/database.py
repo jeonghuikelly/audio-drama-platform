@@ -43,6 +43,7 @@ _ADDED_COLUMNS = {
         "seq": "INTEGER NOT NULL DEFAULT 0",
         "script_version": "INTEGER",
         "work": "INTEGER NOT NULL DEFAULT 1",
+        "deleted": "BOOLEAN NOT NULL DEFAULT 0",  # 변환 기록에서 삭제함
     },
     "bible_jobs": {
         "seq": "INTEGER NOT NULL DEFAULT 0",

@@ -1,7 +1,7 @@
 """AI 대본 변환 작업(ConversionJob) 테이블."""
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -38,6 +38,8 @@ class ConversionJob(Base):
     work: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     # 이 변환 결과로 만든 그 작업본의 버전 번호 (v{n}). 실패했거나 반영한 화가 없으면 None
     script_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 변환 기록에서 삭제함 (목록에서 빼고 결과 파일도 지움, 번호가 다시 쓰이지 않도록 행은 남김)
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=JOB_QUEUED)
     model: Mapped[str] = mapped_column(String(50), nullable=False)
     effort: Mapped[str] = mapped_column(String(10), nullable=False)

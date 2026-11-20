@@ -52,7 +52,7 @@ def test_create_with_docx_and_list(client, upload_dir):
     # 목록에 표시
     page = client.get("/").text
     assert "달빛 검객" in page
-    assert "1화 원고.docx" in page
+    assert "1화 원고.docx" not in page  # 목록에서는 원고 파일명을 숨김 (상세 화면에서 확인)
     assert "원고 업로드 완료" in page
 
     # 상세 화면
@@ -61,6 +61,7 @@ def test_create_with_docx_and_list(client, upload_dir):
     assert "작품이 등록되었습니다" in detail.text
     assert "업로드 완료" in detail.text
     assert saved[0].name in detail.text
+    assert "1화 원고.docx" in detail.text
     assert "대본 변환" in detail.text
     assert "캐릭터 및 TTS 설정" in detail.text
 

@@ -1,5 +1,7 @@
-"""작업본 여러 개: 새 작업본으로 / 고른 작업본에 이어서 변환, 작업본마다 편집·버전·XLSX·업로드·인물표 기준."""
+"""작업본 여러 개: 새 작업본으로 / 고른 작업본에 이어서 변환, 작업본마다 편집·버전·XLSX·업로드·인물표 기준,
+변환 기록에서 체크한 변환 반영·기록 삭제."""
 import io
+import re
 from urllib.parse import unquote
 
 import pytest
@@ -213,7 +215,20 @@ def test_bible_uses_chosen_work(client, project_ready):  # noqa: F811
             db.close()
 
 
-# ------------------------------------------------------------- 변환 기록 + 반영 (끝난 변환 결과를 고른 작업본에)
+# ------------------------------------------------------------- 변환 기록: 체크한 변환 반영 / 기록 삭제
+
+
+def _apply(client, pid, seqs, target, **extra):
+    return client.post(f"/projects/{pid}/convert/apply", data={"seqs": seqs, "target": target, **extra},
+                       follow_redirects=False)
+
+
+def _job_row(pid: int, seq: int) -> ConversionJob:
+    db = SessionLocal()
+    try:
+        return db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid, ConversionJob.seq == seq)).one()
+    finally:
+        db.close()
 
 
 def test_history_keeps_previous_jobs_and_apply_to_new_work(client, two_works):
@@ -221,9 +236,10 @@ def test_history_keeps_previous_jobs_and_apply_to_new_work(client, two_works):
     page = client.get(f"/projects/{pid}").text
     assert "<strong>변환 기록</strong> 2건" in page  # 새 변환을 해도 이전 변환이 목록에 남음
     assert "<td><strong>#1</strong></td>" in page and "<td><strong>#2</strong></td>" in page
-    assert f'action="/projects/{pid}/convert/1/apply"' in page
+    assert 'name="seqs" value="1"' in page and 'name="seqs" value="2"' in page
+    assert f'action="/projects/{pid}/convert/apply"' in page and f'formaction="/projects/{pid}/convert/delete"' in page
 
-    res = client.post(f"/projects/{pid}/convert/1/apply", data={"target": "new"}, follow_redirects=False)
+    res = _apply(client, pid, ["1"], "new")
     assert res.status_code == 303 and "applied=1&work=3&v=1" in res.headers["location"]
     assert script_store.list_works(pid) == [1, 2, 3] and _titles(pid, 3) == ["1. 시작"]
     db = SessionLocal()
@@ -234,44 +250,106 @@ def test_history_keeps_previous_jobs_and_apply_to_new_work(client, two_works):
     page = client.get(res.headers["location"]).text
     assert "변환 #1 결과를 작업본 3 · v1 에 반영했습니다." in page
     assert "작업본 1 · v1, 작업본 3 · v1" in page  # 변환 #1 이 들어간 곳 모두
-    assert "작업본 3 · v1" in page and page.count("AI 변환 #1 반영") >= 2  # 작업본 1·3 의 v1 모두 변환 #1 결과
-    assert _jobs(pid) == [(1, 1, JOB_COMPLETED, 1), (2, 2, JOB_COMPLETED, 1)]  # AI 를 다시 부르지 않음 (새 변환 없음)
+    assert page.count("AI 변환 #1 반영") >= 2  # 작업본 1·3 의 v1 모두 변환 #1 결과
+    assert _jobs(pid) == [(1, 1, JOB_COMPLETED, 1), (2, 2, JOB_COMPLETED, 1)]  # AI 를 다시 부르지 않음
+
+
+def test_apply_several_jobs_as_one_version(client, two_works):
+    """여러 변환을 골라 한 번에 반영: 버전 1개, 같은 화는 나중 변환 결과."""
+    pid = two_works
+    res = _apply(client, pid, ["1", "2"], "new")
+    assert "applied=1,2&work=3&v=1" in res.headers["location"]
+    assert _titles(pid, 3) == ["1. 시작", "2. 끝"] and _versions(pid, 3) == [1]
+    db = SessionLocal()
+    note = db.scalars(select(ScriptVersion).where(ScriptVersion.project_id == pid, ScriptVersion.work == 3)).one().note
+    db.close()
+    assert note == "AI 변환 #1, #2 결과 반영 (1. 시작, 2. 끝)"
+    page = client.get(res.headers["location"]).text
+    assert "변환 #1, #2 결과를 작업본 3 · v1 에 반영했습니다." in page
+    assert "AI 변환 #1, #2 반영" in page  # 작업본 3 칸
+    assert "작업본 1 · v1, 작업본 3 · v1" in page and "작업본 2 · v1, 작업본 3 · v1" in page
 
 
 def test_apply_into_existing_work_and_overwrite_check(client, two_works):
     pid = two_works
-    res = client.post(f"/projects/{pid}/convert/2/apply", data={"target": "1"}, follow_redirects=False)
+    res = _apply(client, pid, ["2"], "1")
     assert res.status_code == 303
     assert _titles(pid, 1) == ["1. 시작", "2. 끝"] and _versions(pid, 1) == [1, 2]  # 작업본 1 에 2화 추가
 
     lines = client.get(f"/api/projects/{pid}/script/episodes/1").json()["lines"]
     client.put(f"/api/projects/{pid}/script/episodes/1", json={"lines": lines})  # 작업본 1 의 2화 직접 수정
-    res = client.post(f"/projects/{pid}/convert/2/apply", data={"target": "1"})
+    res = _apply(client, pid, ["2"], "1")
     assert res.status_code == 400 and "작업본 1에서 직접 수정한 화가 변환 #2 결과에 있습니다: 2. 끝" in res.text
-    res = client.post(f"/projects/{pid}/convert/2/apply", data={"target": "1", "confirm_overwrite": "1"},
-                      follow_redirects=False)
+    res = _apply(client, pid, ["2"], "1", confirm_overwrite="1")
     assert res.status_code == 303 and _versions(pid, 1) == [1, 2, 3, 4]  # 덮어쓰기 직전 자동 백업 v3 + 반영 v4
     assert "2. 끝" not in script_store.load_working(pid, 1).edited_episodes
 
 
-def test_apply_rejects_failed_missing_or_busy(client, two_works):
+def test_apply_skips_or_rejects_jobs_without_result(client, two_works):
     pid = two_works
     db = SessionLocal()
     db.add(ConversionJob(project_id=pid, seq=3, work=1, status="failed", model="m", effort="medium", error="한도 초과"))
     db.commit()
     db.close()
     page = client.get(f"/projects/{pid}").text
-    assert f'action="/projects/{pid}/convert/3/apply"' not in page  # 결과가 없는 변환에는 반영 버튼이 없음
-    res = client.post(f"/projects/{pid}/convert/3/apply", data={"target": "new"})
-    assert res.status_code == 400 and "변환 #3 에는 반영할 결과가 없습니다" in res.text
-    res = client.post(f"/projects/{pid}/convert/99/apply", data={"target": "new"})
+    assert re.search(r'name="seqs" value="3"\s+data-has-result="0"', page) and "(반영할 결과 없음)" in page
+
+    res = _apply(client, pid, ["1", "3"], "new")  # 결과가 있는 #1 만 반영
+    assert "applied=1&work=3&v=1&skipped=3" in res.headers["location"]
+    assert "변환 #3 은(는) 반영할 결과가 없어 건너뛰었습니다." in client.get(res.headers["location"]).text
+    res = _apply(client, pid, ["3"], "new")
+    assert res.status_code == 400 and "고른 변환(#3)에는 반영할 결과가 없습니다" in res.text
+    res = _apply(client, pid, [], "new")
+    assert res.status_code == 400 and "반영할 변환을 선택해 주세요" in res.text
+    res = _apply(client, pid, ["99"], "new")
     assert res.status_code == 400 and "변환 기록을 찾을 수 없습니다" in res.text
 
     db = SessionLocal()
     db.add(ConversionJob(project_id=pid, seq=4, work=1, status=JOB_RUNNING, model="m", effort="medium"))
     db.commit()
     db.close()
-    res = client.post(f"/projects/{pid}/convert/1/apply", data={"target": "new"})
+    res = _apply(client, pid, ["1"], "new")
     assert res.status_code == 400 and "AI 변환이 진행 중입니다" in res.text
-    assert 'class="apply-form"' not in client.get(f"/projects/{pid}").text  # 진행 중에는 반영 버튼을 숨김
-    assert script_store.list_works(pid) == [1, 2]
+    page = client.get(f"/projects/{pid}").text
+    assert 'data-locked="1"' in page  # 진행 중에는 [반영] 잠금
+    assert 'name="seqs" value="4"' in page and "진행 중인 변환은 고를 수 없습니다" in page
+    assert script_store.list_works(pid) == [1, 2, 3]
+
+
+def test_delete_job_records(client, two_works, upload_dir):
+    pid = two_works
+    result_file = conversion_service.conversion_dir(pid) / _job_row(pid, 2).result_filename
+    cache_files = list((conversion_service.conversion_dir(pid) / "cache").glob("*.json"))
+    assert result_file.exists() and cache_files
+
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2"]}, follow_redirects=False)
+    assert res.status_code == 303 and "jobs_deleted=2" in res.headers["location"]
+    page = client.get(res.headers["location"]).text
+    assert "변환 기록 #2 을(를) 삭제했습니다." in page
+    assert "<strong>변환 기록</strong> 1건" in page and "<td><strong>#2</strong></td>" not in page
+    assert "최근 작업: 변환 #1" in page  # 남은 기록 중 가장 최근
+    assert not result_file.exists()  # 저장된 AI 결과는 지움
+    assert all(f.exists() for f in cache_files)  # 캐시는 그대로 (다시 변환할 때 비용 절약)
+    assert _titles(pid, 2) == ["1. 시작", "2. 끝"]  # 작업본에 들어간 내용은 그대로
+    job = _job_row(pid, 2)
+    assert job.deleted and job.result_filename is None  # 번호가 다시 쓰이지 않도록 행은 남김
+
+    res = _apply(client, pid, ["2"], "new")  # 지운 기록은 반영할 수 없음
+    assert res.status_code == 400 and "변환 기록을 찾을 수 없습니다" in res.text
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 1, "target": "1"})
+    assert [s for s, *_ in _jobs(pid)] == [1, 2, 3]  # 새 변환은 #3 (지운 #2 번호를 다시 쓰지 않음)
+
+
+def test_delete_skips_running_job_and_requires_selection(client, two_works):
+    pid = two_works
+    db = SessionLocal()
+    db.add(ConversionJob(project_id=pid, seq=3, work=1, status=JOB_RUNNING, model="m", effort="medium"))
+    db.commit()
+    db.close()
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["1", "3"]}, follow_redirects=False)
+    assert "jobs_deleted=1&jobs_busy=3" in res.headers["location"]
+    assert "진행 중인 변환 #3 은(는) 삭제하지 않았습니다." in client.get(res.headers["location"]).text
+    assert not _job_row(pid, 3).deleted
+    res = client.post(f"/projects/{pid}/convert/delete", data={}, follow_redirects=False)
+    assert "jobs_none=1" in res.headers["location"]
+    assert "변환 기록을 선택해 주세요." in client.get(res.headers["location"]).text
