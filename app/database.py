@@ -44,6 +44,13 @@ _ADDED_COLUMNS = {
         "script_version": "INTEGER",
         "work": "INTEGER NOT NULL DEFAULT 1",
         "deleted": "BOOLEAN NOT NULL DEFAULT 0",  # 변환 기록에서 삭제함
+        # 진행률·남은 시간 (예전 기록은 0 → 남은 시간 계산에서 빠짐)
+        "total_lines": "INTEGER NOT NULL DEFAULT 0",
+        "done_lines": "INTEGER NOT NULL DEFAULT 0",
+        "chunk_lines": "INTEGER NOT NULL DEFAULT 0",
+        "chunk_started_at": "DATETIME",
+        "ai_lines": "INTEGER NOT NULL DEFAULT 0",
+        "ai_seconds": "FLOAT NOT NULL DEFAULT 0",
     },
     "bible_jobs": {
         "seq": "INTEGER NOT NULL DEFAULT 0",

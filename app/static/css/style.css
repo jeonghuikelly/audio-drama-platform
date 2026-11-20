@@ -122,6 +122,9 @@ h2 { font-size: 18px; margin: 0 0 12px; }
 .badge-job-failed { background: var(--error-bg); color: var(--error); }
 .progress { height: 8px; background: #eef0f3; border-radius: 999px; margin: 10px 0 4px; overflow: hidden; }
 .progress-bar { height: 100%; background: var(--primary); transition: width .3s; }
+.progress-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.progress-head + .progress { margin-top: 4px; }
+.job-progress .progress-bar { transition: width 1s linear; }
 .convert-form { margin-top: 12px; }
 .range-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .range-row select { padding: 7px; border: 1px solid var(--border); border-radius: 6px; font: inherit; max-width: 100%; }

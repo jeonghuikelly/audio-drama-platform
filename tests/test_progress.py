@@ -1,0 +1,115 @@
+"""AI 대본 변환 진행 상태: 구간별 행 수·걸린 시간 기록, 진행률·남은 예상 시간, 상태 주소(JSON)."""
+from datetime import datetime, timedelta
+
+from sqlalchemy import select
+
+from app.database import SessionLocal
+from app.models.conversion import JOB_COMPLETED, JOB_RUNNING, ConversionJob
+from app.services import ai_converter, conversion_service
+from app.services.ai_converter import convert_script
+from tests.conftest import DOCX_MIME
+from tests.test_ai_converter import FakeModel, _docx, _draft, entry
+from tests.test_script_editor import sync_jobs  # noqa: F401  (픽스처 재사용)
+from tests.test_works import fake_model
+
+
+def test_convert_script_reports_chunk_lines_and_ai_lines(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_converter, "call_model", FakeModel([
+        {"lines": [entry(2, character="김 씨", confidence=0.9)], "new_characters": [], "renames": []},
+        {"lines": [entry(1, character="김 씨", confidence=0.9)], "new_characters": [], "renames": []},
+    ]))
+    starts, dones = [], []
+    result = convert_script(_draft(), [0, 1], tmp_path, on_chunk_start=starts.append,
+                            on_chunk_done=lambda lines, ai, sec: dones.append((lines, ai)))
+    assert starts == [2, 1] and dones == [(2, 2), (1, 1)]
+    assert "_ai_lines" not in result.stats  # 결과 통계에는 넣지 않음
+    # 캐시로 건너뛴 구간은 AI 처리 행 0 → 시간 계산에서 빠짐
+    monkeypatch.setattr(ai_converter, "call_model", FakeModel([]))
+    dones.clear()
+    convert_script(_draft(), [0, 1], tmp_path, on_chunk_done=lambda lines, ai, sec: dones.append((lines, ai)))
+    assert dones == [(2, 0), (1, 0)]
+
+
+def _job(**kw) -> ConversionJob:
+    base = dict(id=999, project_id=1, seq=1, status=JOB_RUNNING, model="m1", effort="medium", total_chunks=3,
+                done_chunks=1, total_lines=600, done_lines=300, chunk_lines=200, ai_lines=0, ai_seconds=0.0,
+                cost_usd=0.0, current_label="2화")
+    base.update(kw)
+    return ConversionJob(**base)
+
+
+def test_progress_info_uses_current_then_history_then_default(client):
+    now = datetime(2026, 11, 20, 12, 0, 0)
+    db = SessionLocal()
+    try:
+        # 기록 없음 → 기본 속도 (0.36초/행)
+        job = _job(created_at=now - timedelta(seconds=150), chunk_started_at=now - timedelta(seconds=36))
+        info = conversion_service.progress_info(db, job, now)
+        assert "기본 속도" in info["basis"]
+        # 진행 중인 구간 200행 × 0.36 = 72초 중 36초 → 절반: (300 + 100) / 600
+        assert info["percent"] == 66.7
+        assert info["remaining"] == 36 + 100 * 0.36 // 1  # 구간 남은 36초 + 아직 시작 안 한 100행
+        assert info["elapsed"] == 150 and not info["over"]
+
+        # 같은 모델의 지난 변환 → 그 속도 (0.5초/행)
+        db.add(ConversionJob(project_id=1, seq=1, status=JOB_COMPLETED, model="m1", effort="medium",
+                             ai_lines=300, ai_seconds=150.0))
+        db.add(ConversionJob(project_id=1, seq=2, status=JOB_COMPLETED, model="다른 모델", effort="medium",
+                             ai_lines=300, ai_seconds=30.0))
+        db.commit()
+        info = conversion_service.progress_info(db, job, now)
+        assert info["basis"] == "지난 변환 1건 속도 기준"
+        assert info["remaining"] == (100 - 36) + 100 * 0.5
+
+        # 이번 변환에서 끝난 구간이 있으면 그 속도 (0.4초/행)
+        job.ai_lines, job.ai_seconds = 300, 120.0
+        info = conversion_service.progress_info(db, job, now)
+        assert info["basis"] == "이번 변환 속도 기준" and info["remaining"] == (80 - 36) + 40
+
+        # 예상보다 오래 걸리면 그 구간은 95% 까지만, '곧 끝남'
+        job.chunk_started_at = now - timedelta(seconds=500)
+        info = conversion_service.progress_info(db, job, now)
+        assert info["over"] and info["percent"] == round((300 + 200 * 0.95) / 600 * 100, 1)
+        assert info["remaining"] == 40  # 아직 시작 안 한 100행만
+
+        # 구간 계획 전(행 수 모름)이나 끝난 변환은 남은 시간 없음
+        assert conversion_service.progress_info(db, _job(total_lines=0), now)["remaining"] is None
+        assert conversion_service.progress_info(db, _job(status=JOB_COMPLETED), now)["active"] is False
+    finally:
+        db.close()
+
+
+def test_format_duration():
+    f = conversion_service.format_duration
+    assert (f(45), f(60), f(80), f(3900), f(None)) == ("45초", "1분", "1분 20초", "1시간 5분", "")
+
+
+def test_run_job_records_lines_and_status_endpoint(client, sync_jobs, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(ai_converter, "call_model", fake_model)
+    res = client.post("/projects", data={"title": "진행", "description": ""},
+                      files={"manuscript": ("원고.docx", _docx(), DOCX_MIME)}, follow_redirects=False)
+    pid = int(res.headers["location"].split("/")[2].split("?")[0])
+    assert client.get(f"/projects/{pid}/convert/status").json() == {"active": False}
+
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 2})
+    db = SessionLocal()
+    try:
+        job = db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid)).one()
+        assert job.total_lines > 0 and job.done_lines == job.total_lines
+        assert job.ai_lines == job.total_lines and job.ai_seconds >= 0
+        assert job.chunk_lines == 0 and job.chunk_started_at is None
+        data = client.get(f"/projects/{pid}/convert/status").json()
+        assert data["active"] is False and data["seq"] == 1 and data["status"] == "completed"
+
+        # 진행 중인 변환: 상세 화면에 진행률·남은 시간, 상태 주소는 같은 값을 JSON 으로
+        job.status, job.done_lines, job.chunk_lines = JOB_RUNNING, 0, job.total_lines
+        job.chunk_started_at = datetime.now()
+        db.commit()
+    finally:
+        db.close()
+    page = client.get(f"/projects/{pid}").text
+    assert "data-job-progress" in page and "남은 예상 약" in page and "/static/js/conversion_progress.js" in page
+    assert '<meta http-equiv="refresh"' not in page.replace("<noscript><meta http-equiv=\"refresh\"", "")
+    data = client.get(f"/projects/{pid}/convert/status").json()
+    assert data["active"] is True and data["remaining"] is not None and 0 <= data["percent"] < 100
+    assert client.get(f"/projects/{pid}/convert/status").headers["cache-control"] == "no-store"

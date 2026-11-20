@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -403,6 +404,9 @@ class ConversionResult:
 
 
 ProgressCallback = Callable[[int, int, str, Usage], None]
+# 구간 시작: (구간 행 수) / 구간 끝: (구간 행 수, AI 가 실제로 처리한 행 수(캐시 제외), 걸린 초) — 남은 시간 계산용
+ChunkStartCallback = Callable[[int], None]
+ChunkDoneCallback = Callable[[int, int, float], None]
 
 
 def plan_chunks(draft: Script, episode_indexes: list[int]) -> list[tuple[int, list[list[tuple[int, ScriptLine]]]]]:
@@ -416,6 +420,8 @@ def convert_script(
     on_progress: ProgressCallback | None = None,
     threshold: float | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_chunk_start: ChunkStartCallback | None = None,
+    on_chunk_done: ChunkDoneCallback | None = None,
 ) -> ConversionResult:
     """should_stop 이 True를 돌려주면 진행 중인 구간까지 끝낸 뒤(결과는 캐시에 저장) 중단한다."""
     threshold = config.SPEAKER_CONFIDENCE_THRESHOLD if threshold is None else threshold
@@ -438,12 +444,17 @@ def convert_script(
             label = f"{episode.title}" + (f" ({k + 1}/{len(chunks)})" if len(chunks) > 1 else "")
             if on_progress:
                 on_progress(done, total, label, usage)
+            if on_chunk_start:
+                on_chunk_start(len(chunk))
             context = converted[-CONTEXT_LINES:] if converted else (
                 out.episodes[-1].lines[-CONTEXT_LINES:] if out.episodes else [])
+            started, ai_before = time.monotonic(), stats.get(_AI_LINES, 0)
             converted.extend(_convert_chunk(
                 system, draft.title, episode.title, chunk, context, registry, threshold, usage, stats, cache_dir,
             ))
             done += 1
+            if on_chunk_done:
+                on_chunk_done(len(chunk), stats.get(_AI_LINES, 0) - ai_before, time.monotonic() - started)
         out.episodes.append(Episode(episode.title, converted))
         if on_progress:
             on_progress(done, total, f"{episode.title} 완료", usage)
@@ -451,7 +462,11 @@ def convert_script(
     return _finish(out, registry, usage, stats, threshold)
 
 
+_AI_LINES = "_ai_lines"  # 캐시가 아니라 AI 가 실제로 처리한 행 수 (진행 시간 계산용, 결과 통계에는 넣지 않음)
+
+
 def _finish(out: Script, registry: CharacterRegistry, usage: Usage, stats: dict, threshold: float) -> ConversionResult:
+    stats.pop(_AI_LINES, None)
     stats["renamed_lines"] = apply_renames(out, registry)
     stats.update(speaker_stats(out, threshold))
     stats["characters"] = len(registry.characters)
@@ -485,6 +500,7 @@ def _convert_chunk(system, work_title, ep_title, chunk, context, registry, thres
                                     threshold, usage, stats, cache_dir, part=" (뒷부분)")
             return first + second
         usage.add(u)
+        stats[_AI_LINES] = stats.get(_AI_LINES, 0) + len(chunk)
         cache_file.write_text(
             json.dumps({"result": result, "usage": u.__dict__}, ensure_ascii=False), encoding="utf-8"
         )

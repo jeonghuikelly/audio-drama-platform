@@ -3,7 +3,7 @@ import logging
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
@@ -203,6 +203,8 @@ def _render_detail(
             "audiobook_error": audiobook_error,
             "job": job,
             "job_summary": conversion_service.job_summary(job),
+            "job_progress": conversion_service.progress_info(db, job) if job is not None and job.is_active else None,
+            "fmt_duration": conversion_service.format_duration,
             "works": works,  # 작업본마다: 요약, 지금 내용이 어느 버전인지, 최근 버전 (script_store.work_cards)
             "work_numbers": [c["work"] for c in works],
             "edited_works": [c for c in works if c["edited_titles"]],  # 직접 수정한 화가 있는 작업본
@@ -350,6 +352,17 @@ def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form
             params[key] = ",".join(map(str, values))
     query = urlencode(params, safe=",")
     return RedirectResponse(url=f"/projects/{project_id}{'?' + query if query else ''}#ai-convert", status_code=303)
+
+
+@router.get("/projects/{project_id}/convert/status")
+def conversion_status(project_id: int, db: Session = Depends(get_db)):
+    """가장 최근 변환의 진행 상태 (작품 상세 화면이 2초마다 읽음): 진행률·경과·남은 예상 시간."""
+    job = conversion_service.latest_job(db, project_id)
+    if job is None:
+        return JSONResponse({"active": False}, headers={"Cache-Control": "no-store"})
+    info = conversion_service.progress_info(db, job)
+    info["seq"] = job.seq
+    return JSONResponse(info, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/projects/{project_id}/convert/cancel", response_class=HTMLResponse)

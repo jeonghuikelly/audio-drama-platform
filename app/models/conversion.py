@@ -49,6 +49,13 @@ class ConversionJob(Base):
     total_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     done_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     current_label: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # 진행률·남은 시간 계산용 (행 단위)
+    total_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 이번 변환에서 보낼 행 수
+    done_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 끝난 구간의 행 수
+    chunk_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 지금 진행 중인 구간의 행 수
+    chunk_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # 지금 구간 시작 시각
+    ai_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # AI 가 실제로 처리한 행 수 (캐시 제외)
+    ai_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 그 처리에 걸린 시간 (초)
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

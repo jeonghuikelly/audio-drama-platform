@@ -167,11 +167,20 @@
           </form>
         {% endif %}
       </div>
-      {% if job.is_active %}
-        <div class="progress"><div class="progress-bar" style="width: {{ job.progress_percent }}%"></div></div>
-        <p class="hint">{{ job.done_chunks }}/{{ job.total_chunks or "?" }} 구간 · {{ job.current_label or "준비 중" }}
-          · 화면이 5초마다 자동으로 새로고침됩니다.</p>
-        <meta http-equiv="refresh" content="5">
+      {% if job.is_active %}{% set jp = job_progress %}
+        <div class="job-progress" data-job-progress data-url="/projects/{{ project.id }}/convert/status"
+             data-elapsed="{{ jp.elapsed }}" data-remaining="{{ jp.remaining if jp.remaining is not none else '' }}">
+          <div class="progress-head">
+            <strong data-p-percent>{{ "%.0f"|format(jp.percent) }}%</strong>
+            <span data-p-time>경과 {{ fmt_duration(jp.elapsed) }}{% if jp.remaining is not none %} · 남은 예상 {% if jp.over %}곧 끝남 (예상보다 오래 걸리는 중){% else %}약 {{ fmt_duration(jp.remaining) }}{% endif %}{% endif %}</span>
+          </div>
+          <div class="progress"><div class="progress-bar" data-p-bar style="width: {{ jp.percent }}%"></div></div>
+          <p class="hint"><span data-p-label>{{ job.done_chunks }}/{{ job.total_chunks or "?" }} 구간 · {{ job.current_label or "준비 중" }}</span>
+            <span class="muted" data-p-basis>{% if jp.basis %}· {{ jp.basis }}{% endif %}</span>
+            · 진행 상태는 자동으로 갱신되고, 끝나면 화면이 새로고침됩니다.</p>
+        </div>
+        <noscript><meta http-equiv="refresh" content="5"></noscript>
+        <script src="/static/js/conversion_progress.js"></script>
       {% elif job.current_label and job.status == "cancelled" %}
         <p class="hint">{{ job.current_label }} · 다시 변환을 시작하면 완료된 구간은 건너뛰고 이어서 진행합니다.</p>
       {% endif %}

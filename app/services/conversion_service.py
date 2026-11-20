@@ -429,8 +429,24 @@ def run_job(job_id: int) -> None:
         manuscript = script_service.analyze(project)
         draft = draft_builder.build_script(manuscript, title=project.title)
         indexes = list(range(job.episode_from - 1, job.episode_to))
-        job.total_chunks = sum(len(c) for _, c in ai_converter.plan_chunks(draft, indexes))
+        plan = ai_converter.plan_chunks(draft, indexes)
+        job.total_chunks = sum(len(c) for _, c in plan)
+        job.total_lines = sum(len(chunk) for _, chunks in plan for chunk in chunks)
         db.commit()
+
+        def on_chunk_start(lines: int) -> None:
+            job.chunk_lines = lines
+            job.chunk_started_at = datetime.now()
+            db.commit()
+
+        def on_chunk_done(lines: int, ai_lines: int, seconds: float) -> None:
+            job.done_lines = min(job.done_lines + lines, job.total_lines)
+            job.chunk_lines = 0
+            job.chunk_started_at = None
+            if ai_lines:  # 캐시로 건너뛴 구간은 시간 계산에서 뺌
+                job.ai_lines += ai_lines
+                job.ai_seconds = round(job.ai_seconds + seconds, 2)
+            db.commit()
 
         def on_progress(done: int, total: int, label: str, usage: ai_converter.Usage) -> None:
             job.done_chunks = min(done, job.total_chunks)
@@ -449,6 +465,7 @@ def run_job(job_id: int) -> None:
             result = ai_converter.convert_script(
                 draft, indexes, cache_dir=conversion_dir(project.id) / "cache",
                 on_progress=on_progress, should_stop=should_stop,
+                on_chunk_start=on_chunk_start, on_chunk_done=on_chunk_done,
             )
             cancelled = False
         except ai_converter.ConversionCancelled as stop:
@@ -592,6 +609,69 @@ def build_working_xlsx(project: Project, work: int = 1) -> tuple[BytesIO, str]:
     title = _UNSAFE_FILENAME.sub("_", project.title).strip() or f"작품{project.id}"
     work_label = f" 작업본{work}" if work > 1 else ""
     return data, f"{title}{work_label} SCver1_{datetime.now():%y%m%d}.xlsx"
+
+
+# 남은 시간 기본값 (지난 기록이 없을 때): 최근 기록에서 300행 구간이 약 100~110초 (Sonnet 5.5, CLI·API 비슷)
+DEFAULT_SECONDS_PER_LINE = 0.36
+_MIN_SAMPLE_LINES = 30  # 이보다 적게 처리했으면 그 기록으로 속도를 정하지 않음
+
+
+def seconds_per_line(db: Session, job: ConversionJob) -> tuple[float, str]:
+    """행당 걸리는 시간과 그 근거. 이번 변환에서 끝난 구간 → 같은 모델의 지난 변환(최근 10건) → 기본값 순서."""
+    if job.ai_lines >= _MIN_SAMPLE_LINES:
+        return job.ai_seconds / job.ai_lines, "이번 변환 속도 기준"
+    rows = db.execute(
+        select(ConversionJob.ai_seconds, ConversionJob.ai_lines)
+        .where(ConversionJob.model == job.model, ConversionJob.id != job.id,
+               ConversionJob.ai_lines >= _MIN_SAMPLE_LINES)
+        .order_by(ConversionJob.id.desc()).limit(10)
+    ).all()
+    if rows:
+        return sum(r[0] for r in rows) / sum(r[1] for r in rows), f"지난 변환 {len(rows)}건 속도 기준"
+    return DEFAULT_SECONDS_PER_LINE, "기본 속도 기준 (첫 구간이 끝나면 더 정확해집니다)"
+
+
+def progress_info(db: Session, job: ConversionJob, now: datetime | None = None) -> dict:
+    """진행 중인 변환의 진행률(%)·경과·남은 예상 시간.
+
+    진행률은 행 단위: 끝난 구간 + 진행 중인 구간은 예상 시간에 맞춰 채우되, 끝나기 전에는 그 구간의 95% 까지만.
+    남은 시간 = (진행 중인 구간의 남은 예상 시간) + (아직 시작하지 않은 행 × 행당 초)
+    """
+    now = now or datetime.now()
+    end = job.finished_at if job.finished_at and not job.is_active else now
+    elapsed = max((end - job.created_at).total_seconds(), 0) if job.created_at else 0
+    info = {"active": job.is_active, "status": job.status, "status_label": job.status_label,
+            "done_chunks": job.done_chunks, "total_chunks": job.total_chunks, "label": job.current_label,
+            "percent": job.progress_percent, "elapsed": int(elapsed), "remaining": None, "over": False,
+            "basis": "", "cost": round(job.cost_usd, 3)}
+    if not job.is_active or not job.total_lines:
+        return info  # 끝났거나, 아직 준비 중 (구간 계획 전)
+    rate, basis = seconds_per_line(db, job)
+    in_chunk = 0.0
+    chunk_expected = job.chunk_lines * rate
+    if job.chunk_started_at is not None and job.chunk_lines:
+        in_chunk = max((now - job.chunk_started_at).total_seconds(), 0)
+    chunk_part = min(in_chunk / chunk_expected, 0.95) if chunk_expected else 0.0
+    done = job.done_lines + job.chunk_lines * chunk_part
+    rest_lines = max(job.total_lines - job.done_lines - job.chunk_lines, 0)
+    remaining = max(chunk_expected - in_chunk, 0) + rest_lines * rate
+    info.update(percent=round(min(done / job.total_lines * 100, 99.0), 1), remaining=int(remaining),
+                over=bool(chunk_expected) and in_chunk > chunk_expected, basis=basis)
+    return info
+
+
+def format_duration(seconds: int | None) -> str:
+    """초 → '1분 20초' / '45초' / '1시간 5분'"""
+    if seconds is None:
+        return ""
+    seconds = int(seconds)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}시간 {minutes}분"
+    if minutes:
+        return f"{minutes}분 {secs}초" if secs else f"{minutes}분"
+    return f"{secs}초"
 
 
 def job_summary(job: ConversionJob | None) -> dict:
