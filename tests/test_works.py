@@ -72,10 +72,12 @@ def test_new_work_keeps_existing_work(client, two_works, upload_dir):
     assert (upload_dir / str(pid) / "script-2" / "working.json").exists()
 
     page = client.get(f"/projects/{pid}").text
-    assert "최근 작업: 변환 #2" in page and "→ 작업본 <strong>2 · v1</strong>" in page
+    assert "변환 #2 · 1~2화</strong>" in page and "<strong>작업본 2</strong></a>에 반영" in page
     assert page.count('class="draft-box work-box"') == 2  # 작업본 수만큼 대본 칸
-    assert "작업본 1 · v1" in page and "작업본 2 · v1" in page
-    assert "AI 변환 #1 반영" in page and "AI 변환 #2 반영" in page
+    # 작업본 칸 제목은 변환 번호·범위 (버전 번호는 접힌 버전 목록에)
+    assert '<strong class="work-title">작업본 1 · 변환 #1 (1화) 반영</strong>' in page
+    assert '<strong class="work-title">작업본 2 · 변환 #2 (1~2화) 반영</strong>' in page
+    assert "v1 · 변환 #1 반영" in page and "v1 · 변환 #2 반영" in page
     # 변환 폼: 마지막 작업본에 이어서가 기본, 새 작업본은 다음 번호
     assert 'name="target" value="2" checked' in page and 'name="target" value="1"' in page
     assert 'name="target" value="new"' in page and "작업본 3 생성" in page
@@ -115,9 +117,10 @@ def test_edit_and_versions_are_per_work(client, two_works):
 
     # 마지막 버전(v1) 이후 고침 → '+ 수정'
     page = client.get(f"/projects/{pid}").text
-    assert "v1 저장 이후 고친 내용이 있습니다" in page and "+ 수정" in page
+    assert "마지막 저장(v1) 이후 고친 내용이 있습니다" in page and "+ 수정" in page
     editor = client.get(f"/projects/{pid}/script?work=2").text
-    assert "대본 검증·수정 — 작업본 2 · v1" in editor and "+ 수정" in editor
+    assert "대본 검증·수정 — 작업본 2 · 변환 #2 (1~2화) 반영" in editor and "+ 수정" in editor
+    assert "마지막 저장 v1" in editor
     assert f'/projects/{pid}/script/versions?work=2' in editor and '"work": 2' in editor
     assert "작업본 1</a>" in editor  # 작업본 바꾸기 링크
 
@@ -126,7 +129,8 @@ def test_edit_and_versions_are_per_work(client, two_works):
     assert res.status_code == 303 and "work=2" in res.headers["location"]
     assert _versions(pid, 2) == [1, 2] and _versions(pid, 1) == [1]
     page = client.get(f"/projects/{pid}").text
-    assert "작업본 2 · v2" in page and "2번 검수" in page and "v1 저장 이후 고친 내용이 있습니다" not in page
+    assert "마지막 v2" in page and "v2 · 웹 편집 저장 (2번 검수)" in page
+    assert "이후 고친 내용이 있습니다" not in page
 
     # 되돌리기: 다른 작업본의 버전은 쓸 수 없음
     db = SessionLocal()
@@ -190,29 +194,48 @@ def test_converting_locks_only_target_work(client, two_works):
     assert client.put(f"/api/projects/{pid}/script/episodes/0", json={"lines": lines}).status_code == 200
 
 
-def test_bible_uses_chosen_work(client, project_ready):  # noqa: F811
-    pid = project_ready
-    db = SessionLocal()
+def test_bible_uses_whole_project_script(client, project_ready, monkeypatch):  # noqa: F811
+    """인물표·장소표는 작품 단위: 모든 작업본의 화를 모은 작품 전체 대본 기준 (같은 화는 최근에 고친 작업본)."""
+    pid = project_ready  # 작업본 1 = 1. 시작, 2. 끝, 외전 1. 과거
     work1 = script_store.load_working(pid, 1)
-    script_store.merge_ai_result(db, pid, work1.script, [e.title for e in work1.script.episodes], {},
-                                 note="복사", work=2)
+    order = [e.title for e in work1.script.episodes]
+    from app.models.script import Script
+    newer = Script("t", [work1.script.episodes[1]])  # 작업본 2 = '2. 끝' 만 (나중에 만듦 → 이 화는 작업본 2 것)
+    db = SessionLocal()
+    script_store.merge_ai_result(db, pid, newer, order, {"새 배역": {"description": "작업본 2"}}, note="2", work=2)
     db.close()
-    page = client.get(f"/projects/{pid}").text
-    assert '<select name="work">' in page and "작업본 2 (화 3개)" in page  # 기준 작업본 고르기 (기본: 마지막)
+    ws2 = script_store.load_working(pid, 2)
+    ws2.updated_at = "2999-01-01T00:00:00"  # 확실히 더 최근
+    path = script_store.script_dir(pid, 2) / "working.json"
+    path.write_text(__import__("json").dumps(ws2.to_dict(), ensure_ascii=False), encoding="utf-8")
 
-    client.post(f"/projects/{pid}/bible/generate", data={"work": "1"})
+    combined = script_store.combined_script(pid, "설정 작품", order)
+    assert [e.title for e in combined.script.episodes] == order  # 원고 순서
+    assert combined.sources == {"1. 시작": 1, "2. 끝": 2, "외전 1. 과거": 1}
+    assert "새 배역" in combined.characters
+
+    page = client.get(f"/projects/{pid}").text
+    assert '<select name="work">' not in page  # 작업본 고르기 없음
+    assert "기준 대본: 화 <strong>3개</strong>" in page
+    assert "작업본 1에서 2개 (1. 시작, 외전 1. 과거) · 작업본 2에서 1개 (2. 끝)" in page
+
+    seen = {}
+    real = bible_service.bible_generator.generate
+
+    def spy(title, script, manuscript, registry, **kw):
+        seen["titles"] = [e.title for e in script.episodes]
+        seen["registry"] = registry
+        return real(title, script, manuscript, registry, **kw)
+
+    monkeypatch.setattr(bible_service.bible_generator, "generate", spy)
+    client.post(f"/projects/{pid}/bible/generate", data={"work": "1"})  # 예전 형식의 work 는 무시
+    assert seen["titles"] == order and "새 배역" in seen["registry"]
     db = SessionLocal()
     job = db.scalars(select(BibleJob).where(BibleJob.project_id == pid)).one()
     db.close()
-    assert job.work == 1
-    assert "작업본 1 기준" in client.get(f"/projects/{pid}").text
-    with pytest.raises(bible_service.BibleStartError):
-        db = SessionLocal()
-        try:
-            from app.models.project import Project
-            bible_service.start_generation(db, db.get(Project, pid), confirm_overwrite=True, work=9)
-        finally:
-            db.close()
+    assert job.work == bible_service.WORK_ALL and job.status == "completed"
+    page = client.get(f"/projects/{pid}").text
+    assert "작품 전체 대본 기준" in page and "만든 뒤 대본이 바뀌었습니다" in page  # 작업본 2 변경 시각이 더 늦음
 
 
 # ------------------------------------------------------------- 변환 기록: 체크한 변환 반영 / 기록 삭제
@@ -226,7 +249,8 @@ def _apply(client, pid, seqs, target, **extra):
 def _job_row(pid: int, seq: int) -> ConversionJob:
     db = SessionLocal()
     try:
-        return db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid, ConversionJob.seq == seq)).one()
+        return db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid, ConversionJob.seq == seq)
+                          .order_by(ConversionJob.id.desc())).first()  # 번호를 다시 쓰면 같은 번호의 삭제된 행이 있음
     finally:
         db.close()
 
@@ -248,9 +272,9 @@ def test_history_keeps_previous_jobs_and_apply_to_new_work(client, two_works):
     assert note == "AI 변환 #1 결과 반영 (1. 시작)"
 
     page = client.get(res.headers["location"]).text
-    assert "변환 #1 결과를 작업본 3 · v1 에 반영했습니다." in page
-    assert "작업본 1 · v1, 작업본 3 · v1" in page  # 변환 #1 이 들어간 곳 모두
-    assert page.count("AI 변환 #1 반영") >= 2  # 작업본 1·3 의 v1 모두 변환 #1 결과
+    assert "변환 #1 결과를 작업본 3에 반영했습니다. (버전 v1 로 저장)" in page
+    assert '<a href="#work-1">작업본 1</a>, <a href="#work-3">작업본 3</a>' in page  # 변환 #1 이 들어간 곳 모두
+    assert '<strong class="work-title">작업본 3 · 변환 #1 (1화) 반영</strong>' in page
     assert _jobs(pid) == [(1, 1, JOB_COMPLETED, 1), (2, 2, JOB_COMPLETED, 1)]  # AI 를 다시 부르지 않음
 
 
@@ -265,9 +289,10 @@ def test_apply_several_jobs_as_one_version(client, two_works):
     db.close()
     assert note == "AI 변환 #1, #2 결과 반영 (1. 시작, 2. 끝)"
     page = client.get(res.headers["location"]).text
-    assert "변환 #1, #2 결과를 작업본 3 · v1 에 반영했습니다." in page
-    assert "AI 변환 #1, #2 반영" in page  # 작업본 3 칸
-    assert "작업본 1 · v1, 작업본 3 · v1" in page and "작업본 2 · v1, 작업본 3 · v1" in page
+    assert "변환 #1, #2 결과를 작업본 3에 반영했습니다. (버전 v1 로 저장)" in page
+    assert '<strong class="work-title">작업본 3 · 변환 #1 (1화), #2 (1~2화) 반영</strong>' in page  # 작업본 3 칸
+    assert '<a href="#work-1">작업본 1</a>, <a href="#work-3">작업본 3</a>' in page
+    assert '<a href="#work-2">작업본 2</a>, <a href="#work-3">작업본 3</a>' in page
 
 
 def test_apply_into_existing_work_and_overwrite_check(client, two_works):
@@ -332,7 +357,7 @@ def test_delete_job_records_with_its_work(client, two_works, upload_dir):
     page = client.get(res.headers["location"]).text
     assert "변환 기록 #2 을(를) 삭제했습니다. 결과가 들어간 작업본 2도 함께 삭제했습니다." in page
     assert "<strong>변환 기록</strong> 1건" in page and "<td><strong>#2</strong></td>" not in page
-    assert "최근 작업: 변환 #1" in page  # 남은 기록 중 가장 최근
+    assert "변환 #1 · 1화</strong>" in page  # 남은 기록 중 가장 최근
     assert not result_file.exists()  # 저장된 AI 결과는 지움
     assert all(f.exists() for f in cache_files)  # 캐시는 그대로 (다시 변환할 때 비용 절약)
     assert script_store.list_works(pid) == [1]  # 작업본 2 삭제, 작업본 1 은 그대로
@@ -346,9 +371,12 @@ def test_delete_job_records_with_its_work(client, two_works, upload_dir):
     res = _apply(client, pid, ["2"], "new")  # 지운 기록은 반영할 수 없음
     assert res.status_code == 400 and "변환 기록을 찾을 수 없습니다" in res.text
     client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 1, "target": "new"})
-    assert [s for s, *_ in _jobs(pid)] == [1, 2, 3]  # 새 변환은 #3 (지운 #2 번호를 다시 쓰지 않음)
+    assert [s for s, *_ in _jobs(pid)] == [1, 2, 2]  # 새 변환은 남은 기록의 마지막 번호(#1) + 1 = #2
     assert script_store.list_works(pid) == [1, 2]  # 빈 번호 2 로 새 작업본
     assert _versions(pid, 2) == [1]  # 지운 작업본 2 의 버전과 섞이지 않고 v1 부터
+    page = client.get(f"/projects/{pid}").text
+    assert '<strong class="work-title">작업본 2 · 변환 #2 (1화) 반영</strong>' in page  # 지운 #2 와 섞이지 않음
+    assert "<strong>변환 기록</strong> 2건" in page
 
 
 def test_delete_cascades_to_other_records_and_works(client, two_works):
@@ -425,8 +453,22 @@ def test_delete_blocked_while_bible_uses_work(client, two_works):
     db.commit()
     db.close()
     res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2"]}, follow_redirects=False)
-    assert res.status_code == 400 and "인물표·장소표를 작업본 2 기준으로 생성하는 중" in res.text
+    assert res.status_code == 400 and "인물표·장소표를 생성하는 중이라 작업본을 삭제하지 않았습니다" in res.text
     assert script_store.list_works(pid) == [1, 2]
+    db = SessionLocal()
+    job = db.scalars(select(BibleJob).where(BibleJob.project_id == pid)).one()
+    job.work = bible_service.WORK_ALL  # 지금 방식: 작품 전체 대본 기준 → 어느 작업본도 삭제하지 않음
+    db.commit()
+    db.close()
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["1"]}, follow_redirects=False)
+    assert res.status_code == 400 and script_store.list_works(pid) == [1, 2]
+    # 결과가 없는(작업본과 묶이지 않은) 기록 삭제는 막지 않음
+    db = SessionLocal()
+    db.add(ConversionJob(project_id=pid, seq=3, work=1, status="failed", model="m", effort="medium"))
+    db.commit()
+    db.close()
+    res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["3"]}, follow_redirects=False)
+    assert res.status_code == 303
 
 
 def test_startup_purges_works_whose_records_were_deleted(client, two_works, upload_dir):
@@ -451,3 +493,21 @@ def test_startup_purges_works_whose_records_were_deleted(client, two_works, uplo
     assert not list((upload_dir / str(pid)).glob(".deleting-*"))
     conversion_service.purge_orphan_works()  # 두 번 불러도 그대로
     assert script_store.list_works(pid) == [1, 3]
+
+
+def test_numbering_after_delete_restarts_or_continues(client, two_works):
+    """기록을 지운 뒤 새 변환 번호: 남은 기록이 없으면 #1 부터, 있으면 남은 기록의 마지막 번호 + 1."""
+    pid = two_works
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 2, "episode_to": 2, "target": "new"})  # #3 → 작업본 3
+    client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["3"]})
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 2, "episode_to": 2, "target": "new"})
+    assert _job_row(pid, 3).deleted is False  # 지운 #3 다음이 아니라 남은 마지막 #2 + 1 = #3 (다시 씀)
+
+    client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["1", "2", "3"]})  # 모두 삭제
+    assert script_store.list_works(pid) == []
+    client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 2})
+    live = [s for s, *_ in _jobs(pid)]
+    assert live[-1] == 1  # 남은 기록이 없으면 #1 부터 다시
+    page = client.get(f"/projects/{pid}").text
+    assert "변환 #1 · 1~2화</strong>" in page and "<strong>변환 기록</strong> 1건" in page
+    assert '<strong class="work-title">작업본 1 · 변환 #1 (1~2화) 반영</strong>' in page

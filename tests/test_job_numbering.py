@@ -59,10 +59,11 @@ def test_conversion_numbers_count_per_project(client, sync_jobs, monkeypatch):
     assert _notes(a) == ["AI 변환 #1 (1. 시작)", "AI 변환 #2 (2. 끝)"]
 
     page = client.get(f"/projects/{a}").text
-    assert "최근 작업: 변환 #2" in page and "→ 작업본 <strong>1 · v2</strong>" in page
-    assert "v2 AI 변환 #2 반영" in page and "v1 AI 변환 #1 반영" in page  # 버전 → 변환 순번
+    assert "변환 #2 · 2화</strong>" in page and "<strong>작업본 1</strong></a>에 반영" in page
+    assert "작업본 1 · 변환 #1 (1화), #2 (2화) 반영" in page  # 작업본 칸: 변환 번호·범위
+    assert "v2 · 변환 #2 반영" in page and "v1 · 변환 #1 반영" in page  # 버전 → 변환 순번
     page = client.get(f"/projects/{b}").text
-    assert "최근 작업: 변환 #1" in page and "→ 작업본 <strong>1 · v1</strong>" in page
+    assert "변환 #1 · 1화</strong>" in page and "<strong>작업본 1</strong></a>에 반영" in page
 
     # 편집 화면의 버전 목록 메모에도 같은 번호
     assert "AI 변환 #2 (2. 끝)" in client.get(f"/projects/{a}/script").text
@@ -74,7 +75,7 @@ def test_failed_conversion_has_no_version(client, sync_jobs, monkeypatch):
     client.post(f"/projects/{pid}/convert", data={"episode_from": 1, "episode_to": 1})
     assert _jobs(pid) == [(1, JOB_FAILED, None)]
     page = client.get(f"/projects/{pid}").text
-    assert "최근 작업: 변환 #1" in page and "작업본 변경 없음" in page
+    assert "변환 #1 · 1화</strong>" in page and "작업본 변경 없음" in page
 
 
 def test_bible_numbers_count_per_project(client, project_ready):  # noqa: F811
@@ -139,4 +140,4 @@ def test_number_existing_jobs(client):
     assert _backups() - before == made
 
     page = client.get(f"/projects/{a}").text
-    assert "최근 작업: 변환 #3" in page and "→ 작업본 <strong>1 · v3</strong>" in page
+    assert "변환 #3 · " in page and "<strong>작업본 1</strong>에 반영" in page

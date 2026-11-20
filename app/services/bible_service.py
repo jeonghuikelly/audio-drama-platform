@@ -101,19 +101,41 @@ def latest_job(db: Session, project_id: int) -> BibleJob | None:
     return db.scalars(select(BibleJob).where(BibleJob.project_id == project_id).order_by(BibleJob.id.desc())).first()
 
 
-def start_generation(db: Session, project: Project, confirm_overwrite: bool = False,
-                     work: int | None = None) -> BibleJob:
-    """인물표·장소표 생성 시작. work: 기준 작업본 번호 (없으면 마지막 작업본)"""
+WORK_ALL = 0  # BibleJob.work: 작품 전체 대본 기준 (예전 기록은 고른 작업본 번호)
+
+
+def project_script(project: Project) -> script_store.CombinedScript | None:
+    """인물표·장소표·줄거리/관계도의 기준 대본: 지금까지 작업한 모든 작업본의 화를 원고 순서로 모은 것."""
+    try:
+        order = [e.title for e in script_service.analyze(project).episodes]
+    except Exception:
+        order = []
+    return script_store.combined_script(project.id, project.title, order)
+
+
+def source_summary(combined: script_store.CombinedScript | None) -> dict | None:
+    """화면 표시용: 대상 화 수, 작업본별로 가져온 화, 가장 최근 변경 시각."""
+    if combined is None:
+        return None
+    by_work: dict[int, list[str]] = {}
+    for title, work in combined.sources.items():
+        by_work.setdefault(work, []).append(title)
+    return {"episodes": len(combined.sources), "by_work": dict(sorted(by_work.items())),
+            "updated_at": combined.updated_at}
+
+
+def is_outdated(bible: Bible | None, combined: script_store.CombinedScript | None) -> bool:
+    """인물표를 만든 뒤 대본(작업본)이 바뀌었는지."""
+    return bool(bible and combined and bible.generated_at and combined.updated_at > bible.generated_at)
+
+
+def start_generation(db: Session, project: Project, confirm_overwrite: bool = False) -> BibleJob:
+    """인물표·장소표·줄거리/관계도 생성 시작. 작품 단위 — 모든 작업본의 화를 모은 작품 전체 대본 기준."""
     problem = llm.problem()
     if problem:
         raise BibleStartError(problem)
-    works = script_store.list_works(project.id)
-    if not works:
+    if not script_store.list_works(project.id):
         raise BibleStartError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
-    if work is None:
-        work = works[-1]
-    elif work not in works:
-        raise BibleStartError("고른 작업본을 찾을 수 없습니다. 작품 상세 화면을 새로고침해 주세요.")
     script_service.analyze(project)  # 원고가 없으면 ManuscriptParseError
     active = latest_job(db, project.id)
     if active is not None and active.is_active:
@@ -124,12 +146,12 @@ def start_generation(db: Session, project: Project, confirm_overwrite: bool = Fa
     if load_bible(project.id) is not None and not confirm_overwrite:
         raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 백업)'에 체크해 주세요.")
 
-    job = BibleJob(project_id=project.id, seq=job_numbering.next_seq(db, BibleJob, project.id), work=work,
+    job = BibleJob(project_id=project.id, seq=job_numbering.next_seq(db, BibleJob, project.id), work=WORK_ALL,
                    status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
     db.add(job)
     db.commit()
     db.refresh(job)
-    logger.info("인물표·장소표 생성 시작: project=%s 생성 #%s (job=%s) 기준 작업본 %s", project.id, job.seq, job.id, work)
+    logger.info("인물표·장소표 생성 시작: project=%s 생성 #%s (job=%s) 작품 전체 대본 기준", project.id, job.seq, job.id)
     launch(job.id)
     return job
 
@@ -147,10 +169,12 @@ def run_job(job_id: int) -> None:
         job.status = JOB_RUNNING
         db.commit()
 
-        working = script_store.load_working(project.id, job.work)
-        if working is None:
-            raise bible_generator.BibleError(f"작업본 {job.work}을 찾을 수 없습니다.")
+        combined = project_script(project)
+        if combined is None:
+            raise bible_generator.BibleError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
         manuscript = script_service.analyze(project)
+        logger.info("인물표 기준 대본: project=%s 화 %d개 (작업본별 %s)", project.id, len(combined.sources),
+                    {w: len(t) for w, t in source_summary(combined)["by_work"].items()})
 
         def on_progress(done: int, total: int, label: str, usage: Usage) -> None:
             job.done_steps, job.total_steps, job.current_label = done, total, label[:200]
@@ -163,7 +187,7 @@ def run_job(job_id: int) -> None:
 
         try:
             result = bible_generator.generate(
-                project.title, working.script, manuscript, working.characters,
+                project.title, combined.script, manuscript, combined.characters,
                 cache_dir=bible_dir(project.id) / "cache", on_progress=on_progress, should_stop=should_stop,
             )
         except bible_generator.BibleCancelled:

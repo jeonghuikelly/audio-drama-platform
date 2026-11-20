@@ -300,6 +300,44 @@ def work_cards(db: Session, project_id: int, version_limit: int = 5) -> list[dic
     return cards
 
 
+@dataclass
+class CombinedScript:
+    """작품 전체 대본: 모든 작업본의 화를 모은 것 (인물표·장소표·줄거리/관계도 생성용)."""
+    script: Script
+    characters: dict  # 배역 목록 (작업본들의 배역 설명을 합침, 최근에 고친 작업본이 우선)
+    sources: dict[str, int]  # 화 제목 → 그 화를 가져온 작업본 번호
+    updated_at: str = ""  # 작업본 중 가장 최근 변경 시각
+
+
+def combined_script(project_id: int, title: str = "", order: list[str] | None = None) -> CombinedScript | None:
+    """모든 작업본의 화를 모아 작품 전체 대본을 만든다. 작업본이 없으면 None.
+
+    - 같은 화가 여러 작업본에 있으면 가장 최근에 고친(마지막 변경 시각이 늦은) 작업본의 것을 쓴다. 같으면 번호가 큰 작업본.
+    - 화 순서는 order(원고의 화 순서)를 따르고, 원고에 없는 화는 뒤에 붙인다.
+    """
+    loaded = [(w, ws) for w in list_works(project_id) if (ws := load_working(project_id, w)) is not None]
+    if not loaded:
+        return None
+    loaded.sort(key=lambda item: (item[1].updated_at, item[0]))  # 오래된 것부터 → 나중 것이 덮어씀
+    episodes: dict[str, Episode] = {}
+    sources: dict[str, int] = {}
+    characters: dict = {}
+    for work, ws in loaded:
+        for ep in ws.script.episodes:
+            episodes[ep.title] = ep
+            sources[ep.title] = work
+        characters.update(ws.characters)
+    rank = {t: i for i, t in enumerate(order or [])}
+    first_seen = {t: i for i, t in enumerate(episodes)}
+    titles = sorted(episodes, key=lambda t: (rank.get(t, len(rank)), first_seen[t]))
+    return CombinedScript(
+        script=Script(title=title, episodes=[episodes[t] for t in titles]),
+        characters=characters,
+        sources={t: sources[t] for t in titles},
+        updated_at=loaded[-1][1].updated_at,
+    )
+
+
 # ---------------------------------------------------------------- 작업본 변경
 
 

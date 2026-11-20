@@ -271,3 +271,9 @@ td.wrap { max-width: 260px; }
 .job-toolbar select { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 13px; }
 .job-toolbar .hint { margin: 0; width: 100%; }
 label.check.inline-check { margin: 0; font-size: 12px; white-space: nowrap; align-items: center; }
+
+/* 작업본 칸: 버전 목록은 접어서 보조 정보로 */
+.version-list { margin-top: 4px; }
+.version-list summary { cursor: pointer; }
+.version-list ul { margin: 4px 0 0 18px; padding: 0; }
+.job-title { font-size: 1.05em; }

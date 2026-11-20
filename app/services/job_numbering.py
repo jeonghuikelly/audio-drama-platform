@@ -26,8 +26,15 @@ _OLD_NOTE = re.compile(r"^AI 변환 작업 #(\d+)")
 
 
 def next_seq(db: Session, model, project_id: int) -> int:
-    """이 작품의 다음 작업 순번. model: ConversionJob 또는 BibleJob"""
-    return (db.scalar(select(func.max(model.seq)).where(model.project_id == project_id)) or 0) + 1
+    """이 작품의 다음 작업 순번. model: ConversionJob 또는 BibleJob
+
+    남아 있는 기록의 마지막 번호 + 1. 기록을 모두 삭제했으면 1 부터 다시 센다.
+    (변환 기록을 지우면 결과가 들어간 작업본·버전 메모도 함께 지워지므로, 번호를 다시 써도 엉뚱한 기록을 가리키지 않는다)
+    """
+    query = select(func.max(model.seq)).where(model.project_id == project_id)
+    if hasattr(model, "deleted"):
+        query = query.where(model.deleted.is_(False))
+    return (db.scalar(query) or 0) + 1
 
 
 def number_existing_jobs() -> None:

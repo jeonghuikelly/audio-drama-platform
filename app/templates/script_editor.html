@@ -6,7 +6,8 @@
 <p><a href="/projects/{{ project.id }}#working-script">&larr; {{ project.title }}</a></p>
 
 <div class="page-head">
-  <h1>대본 검증·수정 — 작업본 {{ work }}{% if versions %} · v{{ versions[0].version }}{% endif %}{% if modified and versions %} <span class="badge badge-modified">+ 수정</span>{% endif %}</h1>
+  <h1>대본 검증·수정 — 작업본 {{ work }}{% if sources %} · 변환 {% for x in sources %}#{{ x.seq }} ({{ x.range }}){% if not loop.last %}, {% endif %}{% endfor %} 반영{% endif %}{% if modified and versions %} <span class="badge badge-modified">+ 수정</span>{% endif %}
+    {% if versions %}<span class="muted small-text">마지막 저장 v{{ versions[0].version }}</span>{% endif %}</h1>
   <div class="btn-row">
     <a class="btn" href="/projects/{{ project.id }}/script/characters{{ q }}">배역 목록</a>
     <a class="btn" href="/projects/{{ project.id }}/script.xlsx{{ q }}">XLSX 다운로드</a>

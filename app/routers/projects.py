@@ -159,12 +159,13 @@ def _render_detail(
     job = None
     version_jobs, job_versions = {}, {}
     works, jobs = [], []
-    job_works, work_jobs = {}, {}
+    job_works, work_jobs, work_sources = {}, {}, {}
     if db is not None:
         job = conversion_service.latest_job(db, project.id)
         version_jobs, job_versions = conversion_service.version_links(db, project.id)
         works = script_store.work_cards(db, project.id)
         job_works, work_jobs = conversion_service.work_links(db, project.id)
+        work_sources = conversion_service.work_sources(db, project.id)
         jobs = [{"job": j, "stats": conversion_service.job_summary(j), "applied": job_versions.get(j.seq, []),
                  "can_apply": conversion_service.has_result(project.id, j)}
                 for j in conversion_service.list_jobs(db, project.id)]
@@ -180,6 +181,10 @@ def _render_detail(
             logger.exception("오디오북 대본 만들기 실패: project=%s", project.id)
             audiobook_error = "오디오북 대본을 만들지 못했습니다. (logs/app.log 참고)"
     bible_job = bible_service.latest_job(db, project.id) if db is not None else None
+    # 인물표 기준 대본: 모든 작업본의 화를 모은 작품 전체 대본
+    combined = script_store.combined_script(project.id, project.title,
+                                            [e.title for e in analysis.episodes] if analysis else [])
+    bible = bible_service.load_bible(project.id)
     return templates.TemplateResponse(
         request,
         "project_detail.html",
@@ -209,12 +214,16 @@ def _render_detail(
             "work_numbers": [c["work"] for c in works],
             "edited_works": [c for c in works if c["edited_titles"]],  # 직접 수정한 화가 있는 작업본
             "next_work": script_store.next_work(project.id),
+            "work_sources": work_sources,  # 작업본 → 결과가 들어간 변환 [{seq, range}] ('작업본 1 · 변환 #4 (1~2화) 반영')
+            "range_label": conversion_service.range_label,
             "version_jobs": version_jobs,  # 작업본 번호 → {버전 번호 → 그 버전을 만든 변환 순번}
             "job_works": job_works,  # 변환 순번 → 결과가 들어간 작업본 (기록을 지우면 함께 지워짐)
             "work_jobs": work_jobs,  # 작업본 → 묶인 변환 순번
             "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영된 작업본·버전, 반영 가능 여부
             "notices": _conversion_notices(request),  # 반영·기록 삭제 결과 안내
-            "bible": bible_service.bible_summary(bible_service.load_bible(project.id)),
+            "bible": bible_service.bible_summary(bible),
+            "bible_source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화
+            "bible_outdated": bible_service.is_outdated(bible, combined),  # 만든 뒤 대본이 바뀜
             "bible_job": bible_job,
             "bible_job_summary": bible_service.job_summary(bible_job),
             "backend_problem": llm.problem(),
@@ -239,7 +248,7 @@ def _conversion_notices(request: Request) -> list[tuple[str, str]]:
     notices = []
     applied = _seq_param(request, "applied")
     if applied and q.get("work", "").isdigit() and q.get("v", "").isdigit():
-        notices.append(("success", f"변환 {label(applied)} 결과를 작업본 {q['work']} · v{q['v']} 에 반영했습니다."))
+        notices.append(("success", f"변환 {label(applied)} 결과를 작업본 {q['work']}에 반영했습니다. (버전 v{q['v']} 로 저장)"))
     if skipped := _seq_param(request, "skipped"):
         notices.append(("warn", f"변환 {label(skipped)} 은(는) 반영할 결과가 없어 건너뛰었습니다."))
     if removed := _seq_param(request, "jobs_deleted"):

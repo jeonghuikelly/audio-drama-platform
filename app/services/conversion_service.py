@@ -104,6 +104,27 @@ def version_links(db: Session, project_id: int) -> tuple[dict[int, dict[int, str
     return by_work, by_job
 
 
+def range_label(episode_from: int, episode_to: int) -> str:
+    """변환 범위: (1, 2) → '1~2화', (3, 3) → '3화'"""
+    return f"{episode_from}화" if episode_from == episode_to else f"{episode_from}~{episode_to}화"
+
+
+def work_sources(db: Session, project_id: int) -> dict[int, list[dict]]:
+    """작업본마다 결과가 들어간 변환: {작업본: [{"seq": 4, "range": "1~2화"}, …]} (번호 순)
+
+    화면에서 작업본을 '작업본 1 · 변환 #4 반영 (1~2화)' 처럼 변환 번호·범위로 보여주는 데 쓴다.
+    """
+    by_work, _ = version_links(db, project_id)
+    jobs = {j.seq: j for j in db.scalars(select(ConversionJob).where(
+        ConversionJob.project_id == project_id, ConversionJob.deleted.is_(False)))}
+    sources: dict[int, list[dict]] = {}
+    for work, labels in by_work.items():
+        seqs = sorted({int(n) for label in labels.values() for n in re.findall(r"\d+", label)})
+        sources[work] = [{"seq": n, "range": range_label(jobs[n].episode_from, jobs[n].episode_to)}
+                         for n in seqs if n in jobs]
+    return sources
+
+
 def list_jobs(db: Session, project_id: int, limit: int = 50) -> list[ConversionJob]:
     """이 작품의 변환 기록 (최근 것부터, 삭제한 기록은 빼고)."""
     return list(db.scalars(
@@ -365,9 +386,9 @@ def delete_jobs(db: Session, project: Project, seqs: list[int]) -> JobDeleteResu
         )
     from app.services import bible_service  # 순환 import 방지
     bible_job = bible_service.latest_job(db, project.id)
-    if bible_job is not None and bible_job.is_active and bible_job.work in works:
+    if bible_job is not None and bible_job.is_active and works and (bible_job.work == 0 or bible_job.work in works):
         raise ConversionStartError(
-            f"인물표·장소표를 작업본 {bible_job.work} 기준으로 생성하는 중이라 삭제하지 않았습니다. 생성이 끝난 뒤 다시 시도해 주세요."
+            "인물표·장소표를 생성하는 중이라 작업본을 삭제하지 않았습니다. 생성이 끝난 뒤 다시 시도해 주세요."
         )
     _remove(db, project, works, rows)
     result.deleted = sorted(seq_set)
