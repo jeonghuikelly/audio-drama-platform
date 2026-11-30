@@ -14,7 +14,7 @@ from app.database import get_db
 from app.models.script import LineType, ScriptLine, Special
 from app.models.script_version import SOURCE_WEB
 from app.routers.projects import _xlsx_response, templates
-from app.services import conversion_service, project_service, script_store, script_upload
+from app.services import conversion_service, project_service, script_store, script_upload, work_binding
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -73,7 +73,7 @@ def script_editor(project_id: int, request: Request, work: int = 1, db: Session 
         "characters": sorted({l.character for e in ws.script.episodes for l in e.lines if l.character}),
         "versions": versions,
         "modified": not versions or not script_store.is_saved_as(project_id, versions[0], work),
-        "sources": conversion_service.work_sources(db, project_id).get(work, []),  # 결과가 들어간 변환 (#4, 1~2화)
+        "sources": work_binding.view(db, project_id).sources.get(work, []),  # 결과가 들어간 변환 (#4, 1~2화)
         "converting": _converting(db, project_id, work),
         "msg": request.query_params.get("msg", ""),
         "error": request.query_params.get("error", ""),

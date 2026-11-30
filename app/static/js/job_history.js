@@ -10,29 +10,19 @@
   var boxes = Array.prototype.slice.call(form.querySelectorAll('input[name="seqs"]'))
     .filter(function (b) { return !b.disabled; }); // 진행 중인 변환은 고를 수 없음
   var lastAction = "apply";
-  var workJobs = {};  // 작업본 → 묶인 변환 순번 (기록을 지우면 함께 지워짐)
-  try { workJobs = JSON.parse(form.dataset.workJobs || "{}"); } catch (err) { workJobs = {}; }
+  // 변환 순번 → 지우면 함께 지워질 {jobs, works} (서버 work_binding.view 가 계산 — 여기서는 합치기만)
+  var groups = {};
+  try { groups = JSON.parse(form.dataset.groups || "{}"); } catch (err) { groups = {}; }
 
-  function worksOf(seq) {
-    var box = form.querySelector('input[name="seqs"][value="' + seq + '"]');
-    var raw = box ? box.dataset.works : "";
-    return raw ? raw.split(",") : [];
-  }
-
-  // 고른 변환 → 결과가 들어간 작업본 → 그 작업본의 다른 변환 → … (서버 delete_jobs 와 같은 규칙)
+  // 고른 변환들의 묶음을 합친다 (각 변환에서 끝까지 따라간 결과의 합 = 함께 고른 결과)
   function cascade(seqs) {
-    var jobs = {}, works = {}, queue = seqs.slice();
-    seqs.forEach(function (s) { jobs[s] = true; });
-    while (queue.length) {
-      worksOf(queue.pop()).forEach(function (w) {
-        if (works[w]) return;
-        works[w] = true;
-        (workJobs[w] || []).forEach(function (other) {
-          other = String(other);
-          if (!jobs[other]) { jobs[other] = true; queue.push(other); }
-        });
-      });
-    }
+    var jobs = {}, works = {};
+    seqs.forEach(function (s) {
+      jobs[s] = true;
+      var g = groups[s] || { jobs: [], works: [] };
+      g.jobs.forEach(function (j) { jobs[String(j)] = true; });
+      g.works.forEach(function (w) { works[String(w)] = true; });
+    });
     var num = function (a, b) { return a - b; };
     return { jobs: Object.keys(jobs).sort(num), works: Object.keys(works).sort(num) };
   }

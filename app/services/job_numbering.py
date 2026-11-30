@@ -1,8 +1,7 @@
 """작업 번호: 작품마다 1부터 세는 순번 (AI 대본 변환 #1, #2 … / 인물표 생성 #1, #2 …).
 
 DB 의 작업 id 는 모든 작품이 함께 쓰는 번호라 (예: 작품의 첫 변환인데 #12) 화면에는 이 순번을 쓴다.
-변환 작업은 결과로 만든 작업본 버전 번호(script_version)도 기록해 '변환 #3 → 작업본 v5' 처럼 연결한다.
-작업본 버전 메모도 같은 번호를 쓴다: "AI 변환 #3 (1. E급 헌터)"
+작업본 버전 메모도 같은 번호를 쓴다: "AI 변환 #3 (1. E급 헌터)" (변환 ↔ 작업본 연결 자체는 work_binding 의 묶임 표)
 """
 import logging
 import re
@@ -17,7 +16,7 @@ from app import config
 from app.database import SessionLocal
 from app.models.bible_job import BibleJob
 from app.models.conversion import ConversionJob
-from app.models.script_version import SOURCE_AI, ScriptVersion
+from app.models.script_version import ScriptVersion
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +40,7 @@ def number_existing_jobs() -> None:
     """순번이 없는 예전 작업 기록에 순번을 붙인다. (서버 시작 시 — 붙일 기록이 없으면 아무것도 하지 않음)
 
     1) 변환·인물표 생성 기록: 작품마다 만든 순서대로 #1, #2 …
-    2) 변환 ↔ 작업본 버전 연결: 버전 메모 'AI 변환 작업 #{DB 작업 id}' 로 찾는다
-    3) 그 메모의 앞부분만 'AI 변환 #{작품별 순번}' 으로 바꾼다 (나머지 글자는 그대로)
+    2) 버전 메모 'AI 변환 작업 #{DB 작업 id}' 의 앞부분만 'AI 변환 #{작품별 순번}' 으로 바꾼다 (나머지 글자는 그대로)
     바꾸기 전에 DB 파일을 같은 폴더에 복사해 둔다. (예: data/app-backup-20261119-183000.db)
     """
     db = SessionLocal()
@@ -68,8 +66,6 @@ def number_existing_jobs() -> None:
             job = by_id.get(int(match.group(1))) if match else None
             if job is None or job.project_id != version.project_id:
                 continue
-            if version.source == SOURCE_AI and job.script_version is None:
-                job.script_version = version.version
             version.note = f"AI 변환 #{job.seq}{version.note[match.end():]}"
             notes += 1
 

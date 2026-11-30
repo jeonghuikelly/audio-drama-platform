@@ -36,9 +36,9 @@ class ConversionJob(Base):
     seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 결과를 넣는 작업본 번호 (이어서 변환: 고른 작업본 / 새로 변환: 새 번호)
     work: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    # 이 변환 결과로 만든 그 작업본의 버전 번호 (v{n}). 실패했거나 반영한 화가 없으면 None
+    # 더 쓰지 않음 (열은 지울 수 없어 남겨 둠). 변환 ↔ 작업본 버전 연결은 work_bindings (app/services/work_binding.py)
     script_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # 변환 기록에서 삭제함 (목록에서 빼고 결과 파일도 지움, 번호가 다시 쓰이지 않도록 행은 남김)
+    # 변환 기록에서 삭제함 (목록에서 빼고 결과 파일도 지움, 속도 계산용으로 행은 남김. 번호는 남은 마지막 번호 + 1 로 다시 씀)
     deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=JOB_QUEUED)
     model: Mapped[str] = mapped_column(String(50), nullable=False)

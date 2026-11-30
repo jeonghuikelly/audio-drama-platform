@@ -12,7 +12,7 @@ from app.database import SessionLocal
 from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_COMPLETED, JOB_RUNNING, ConversionJob
 from app.models.script_version import ScriptVersion
-from app.services import ai_converter, bible_service, conversion_service, file_service, script_store
+from app.services import ai_converter, bible_service, conversion_service, file_service, script_store, work_binding
 from app.services.ai_converter import Usage
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import _docx, entry
@@ -41,6 +41,17 @@ def two_works(client, sync_jobs, monkeypatch):  # noqa: F811
     return pid
 
 
+def bound_version(pid: int, seq: int, work: int) -> int | None:
+    """변환 #seq 결과가 작업본 work 에 들어간 마지막 버전 (작업본 묶임으로 확인, 없으면 None)"""
+    db = SessionLocal()
+    try:
+        labels = work_binding.view(db, pid).versions.get(work, {})
+    finally:
+        db.close()
+    found = [v for v, label in labels.items() if f"#{seq}" in label.split(", ")]
+    return max(found) if found else None
+
+
 def _titles(pid: int, work: int) -> list[str]:
     return [e.title for e in script_store.load_working(pid, work).script.episodes]
 
@@ -49,9 +60,10 @@ def _jobs(pid: int) -> list[tuple]:
     db = SessionLocal()
     try:
         rows = db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid).order_by(ConversionJob.id))
-        return [(j.seq, j.work, j.status, j.script_version) for j in rows]
+        rows = list(rows)
     finally:
         db.close()
+    return [(j.seq, j.work, j.status, bound_version(pid, j.seq, j.work)) for j in rows]
 
 
 def _versions(pid: int, work: int) -> list[int]:
@@ -348,8 +360,8 @@ def test_delete_job_records_with_its_work(client, two_works, upload_dir):
     cache_files = list((conversion_service.conversion_dir(pid) / "cache").glob("*.json"))
     assert result_file.exists() and cache_files
     page = client.get(f"/projects/{pid}").text
-    assert 'value="2"' in page and 'data-works="2"' in page  # 확인 창에서 함께 지울 작업본을 보여주기 위한 정보
-    assert "data-work-jobs='{\"1\": [1], \"2\": [2]}'" in page
+    # 확인 창에서 함께 지울 작업본·기록을 보여주기 위한 정보 (서버가 변환마다 계산)
+    assert 'data-groups=\'{"1": {"jobs": [1], "works": [1]}, "2": {"jobs": [2], "works": [2]}}\'' in page
 
     res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["2"]}, follow_redirects=False)
     assert res.status_code == 303
@@ -387,10 +399,12 @@ def test_delete_cascades_to_other_records_and_works(client, two_works):
     assert script_store.list_works(pid) == [1, 2, 3]
     db = SessionLocal()
     try:
-        job_works, work_jobs = conversion_service.work_links(db, pid)
+        bindings = work_binding.view(db, pid)
     finally:
         db.close()
-    assert job_works == {1: [1, 3], 2: [2], 3: [1]} and work_jobs == {1: [1, 3], 2: [2], 3: [1]}
+    assert bindings.job_works == {1: [1, 3], 2: [2], 3: [1]}
+    assert bindings.groups == {1: {"jobs": [1, 3], "works": [1, 3]}, 2: {"jobs": [2], "works": [2]},
+                               3: {"jobs": [1, 3], "works": [1, 3]}}
 
     res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["3"]}, follow_redirects=False)
     assert "jobs_deleted=1,3&jobs_extra=1&works_deleted=1,3" in res.headers["location"]
@@ -486,12 +500,12 @@ def test_startup_purges_works_whose_records_were_deleted(client, two_works, uplo
                                         encoding="utf-8")
     (upload_dir / str(pid) / ".deleting-script-9-abcd").mkdir()  # 지우다 남은 폴더
 
-    conversion_service.purge_orphan_works()
+    work_binding.purge_orphans()
     file_service.purge_leftovers()
     assert script_store.list_works(pid) == [1, 3]
     assert _versions(pid, 2) == [] and _job_row(pid, 3).deleted  # 작업본 2 에 넣으려던 실패 기록도 함께
     assert not list((upload_dir / str(pid)).glob(".deleting-*"))
-    conversion_service.purge_orphan_works()  # 두 번 불러도 그대로
+    work_binding.purge_orphans()  # 두 번 불러도 그대로
     assert script_store.list_works(pid) == [1, 3]
 
 

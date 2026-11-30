@@ -331,5 +331,9 @@ def test_legacy_result_migrated(client):
     job = db.query(ConversionJob).filter_by(project_id=pid).one()
     version = db.query(ScriptVersion).filter_by(project_id=pid).one()
     db.close()
-    assert (job.seq, job.script_version) == (1, version.version)  # 변환 #1 → 작업본 v1
+    from app.services import work_binding
+    db = SessionLocal()
+    assert work_binding.view(db, pid).versions == {1: {version.version: "#1"}}  # 변환 #1 → 작업본 1 · v1
+    db.close()
+    assert job.seq == 1
     assert version.note == "AI 변환 #1 결과 (이전 버전에서 이관)"

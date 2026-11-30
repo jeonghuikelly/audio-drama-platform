@@ -178,7 +178,7 @@
 
 {# 작업본 이름: '작업본 1 · 변환 #4 (1~2화) 반영' — 변환 번호·범위로 보여준다 (버전 번호는 보조 정보) #}
 {% macro work_name(w) -%}
-  작업본 {{ w }}{% set src = work_sources.get(w, []) %}{% if src %} · 변환 {% for x in src %}#{{ x.seq }} ({{ x.range }}){% if not loop.last %}, {% endif %}{% endfor %} 반영{% endif %}
+  작업본 {{ w }}{% set src = bindings.sources.get(w, []) %}{% if src %} · 변환 {% for x in src %}#{{ x.seq }} ({{ x.range }}){% if not loop.last %}, {% endif %}{% endfor %} 반영{% endif %}
 {%- endmacro %}
 
 <section class="card" id="ai-convert">
@@ -194,7 +194,7 @@
         <span class="muted">최근 변환</span>
         <strong class="job-title">변환 #{{ job.seq }} · {{ range_label(job.episode_from, job.episode_to) }}</strong>
         <span class="badge badge-job-{{ job.status }}">{{ job.status_label }}</span>
-        {% if job.script_version %}<span>→ {% if job.work in work_numbers %}<a href="#work-{{ job.work }}"><strong>작업본 {{ job.work }}</strong></a>{% else %}<strong>작업본 {{ job.work }}</strong>{% endif %}에 반영</span>
+        {% if bindings.reflected(job.seq, job.work) %}<span>→ {% if job.work in work_numbers %}<a href="#work-{{ job.work }}"><strong>작업본 {{ job.work }}</strong></a>{% else %}<strong>작업본 {{ job.work }}</strong>{% endif %}에 반영</span>
         {% elif job.is_active %}<span>→ 작업본 {{ job.work }}{% if job.work not in work_numbers %} (새로 만듦){% endif %}에 넣는 중</span>
         {% else %}<span class="muted">· 작업본 변경 없음</span>{% endif %}
         <span class="muted">· {{ job.created_at.strftime("%m-%d %H:%M") }}</span>
@@ -258,7 +258,7 @@
         <div class="target-choice">
           {% for c in works|reverse %}
           <label class="check"><input type="radio" name="target" value="{{ c.work }}" {% if loop.first %}checked{% endif %}>
-            <span><strong>작업본 {{ c.work }}에 이어서</strong> <span class="muted">(지금: {% for x in work_sources.get(c.work, []) %}변환 #{{ x.seq }} ({{ x.range }}){% if not loop.last %}, {% endif %}{% if loop.last %} 반영 · {% endif %}{% endfor %}화 {{ c.summary.episodes }}개)
+            <span><strong>작업본 {{ c.work }}에 이어서</strong> <span class="muted">(지금: {% for x in bindings.sources.get(c.work, []) %}변환 #{{ x.seq }} ({{ x.range }}){% if not loop.last %}, {% endif %}{% if loop.last %} 반영 · {% endif %}{% endfor %}화 {{ c.summary.episodes }}개)
               — 범위의 화를 넣거나 새 결과로 바꾸고, 다른 화는 그대로 둡니다.</span></span></label>
           {% endfor %}
           <label class="check"><input type="radio" name="target" value="new">
@@ -283,7 +283,7 @@
   {% set busy = (job and job.is_active) or (bible_job and bible_job.is_active) %}
   <details class="job-history" open>
     <summary><strong>변환 기록</strong> {{ jobs|length }}건 — 체크한 변환을 작업본에 [반영]하거나 [기록 삭제]할 수 있습니다. (반영은 AI 를 다시 부르지 않음)</summary>
-    <form method="post" action="/projects/{{ project.id }}/convert/apply" data-job-form data-work-jobs='{{ work_jobs|tojson }}'>
+    <form method="post" action="/projects/{{ project.id }}/convert/apply" data-job-form data-groups='{{ bindings.groups|tojson }}'>
       <div class="job-toolbar">
         <span>선택한 변환을</span>
         <select name="target" aria-label="반영할 곳" data-job-target>
@@ -309,12 +309,12 @@
           {% for row in jobs %}{% set j = row.job %}{% set st = row.stats %}
             <tr>
               <td class="col-check"><input type="checkbox" name="seqs" value="{{ j.seq }}"
-                     data-has-result="{{ 1 if row.can_apply else 0 }}" data-works="{{ job_works.get(j.seq, [])|join(',') }}" aria-label="변환 #{{ j.seq }} 선택"
+                     data-has-result="{{ 1 if row.can_apply else 0 }}" aria-label="변환 #{{ j.seq }} 선택"
                      {% if j.is_active %}disabled title="진행 중인 변환은 고를 수 없습니다"{% endif %}></td>
               <td><strong>#{{ j.seq }}</strong></td>
               <td><strong>{{ range_label(j.episode_from, j.episode_to) }}</strong></td>
               <td><span class="badge badge-job-{{ j.status }}">{{ j.status_label }}</span></td>
-              <td>{% set ws = job_works.get(j.seq, []) %}{% if ws %}{% for w in ws %}<a href="#work-{{ w }}">작업본 {{ w }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+              <td>{% set ws = bindings.job_works.get(j.seq, []) %}{% if ws %}{% for w in ws %}<a href="#work-{{ w }}">작업본 {{ w }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
                 {% elif j.is_active %}→ 작업본 {{ j.work }} (진행 중){% else %}<span class="muted">없음</span>{% endif %}
                 {% if not row.can_apply and not j.is_active %}<span class="muted small-text">(반영할 결과 없음)</span>{% endif %}</td>
               <td>{{ j.created_at.strftime("%m-%d %H:%M") }}</td>
@@ -336,13 +336,13 @@
   {% if works %}
     {% for c in works %}
     {% set s = c.summary %}
-    {% set jobs_of = version_jobs.get(c.work, {}) %}
+    {% set jobs_of = bindings.versions.get(c.work, {}) %}
     {% set q = "" if c.work == 1 else "?work=" ~ c.work %}
     <div class="draft-box work-box" id="work-{{ c.work }}">
       <div>
         <div class="work-head">
           <strong class="work-title">{{ work_name(c.work) }}</strong>
-          {% if not work_sources.get(c.work) and c.latest %}<span class="muted">({{ c.latest.source_label }})</span>{% endif %}
+          {% if not bindings.sources.get(c.work) and c.latest %}<span class="muted">({{ c.latest.source_label }})</span>{% endif %}
           {% if c.modified and c.latest %}<span class="badge badge-modified" title="마지막 버전 저장 이후 고친 내용이 있습니다">+ 수정</span>{% endif %}
         </div>
         <p class="hint">화 {{ s.episodes }}개 · {{ "{:,}".format(s.lines) }}행 · 배역 {{ s.characters }}명

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
-from app.services import llm, conversion_service, file_service, project_service, script_service, script_store
+from app.services import llm, conversion_service, file_service, project_service, script_service, script_store, work_binding
 from app.services.conversion_service import ConversionStartError
 from app.services.docx_parser import ManuscriptParseError
 from app.services.file_service import FileValidationError
@@ -163,15 +163,12 @@ def _render_detail(
 ):
     analysis, analysis_error = _analyze_safely(project)
     job = None
-    version_jobs = {}
     works, jobs = [], []
-    job_works, work_jobs, work_sources = {}, {}, {}
+    bindings = work_binding.Bindings()
     if db is not None:
         job = conversion_service.latest_job(db, project.id)
-        version_jobs, _ = conversion_service.version_links(db, project.id)
         works = script_store.work_cards(db, project.id)
-        job_works, work_jobs = conversion_service.work_links(db, project.id)
-        work_sources = conversion_service.work_sources(db, project.id)
+        bindings = work_binding.view(db, project.id)
         jobs = [{"job": j, "stats": conversion_service.job_summary(j),
                  "can_apply": conversion_service.has_result(project.id, j)}
                 for j in conversion_service.list_jobs(db, project.id)]
@@ -221,12 +218,11 @@ def _render_detail(
             "work_numbers": [c["work"] for c in works],
             "edited_works": [c for c in works if c["edited_titles"]],  # 직접 수정한 화가 있는 작업본
             "next_work": script_store.next_work(project.id),
-            "work_sources": work_sources,  # 작업본 → 결과가 들어간 변환 [{seq, range}] ('작업본 1 · 변환 #4 (1~2화) 반영')
-            "range_label": conversion_service.range_label,
-            "version_jobs": version_jobs,  # 작업본 번호 → {버전 번호 → 그 버전을 만든 변환 순번}
-            "job_works": job_works,  # 변환 순번 → 결과가 들어간 작업본 (기록을 지우면 함께 지워짐)
-            "work_jobs": work_jobs,  # 작업본 → 묶인 변환 순번
-            "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영 가능 여부 (들어간 작업본은 job_works)
+            # 작업본 묶임 (work_binding.Bindings): sources 작업본 → 반영된 변환 [{seq, range}], versions 작업본 → {버전 → '#1, #3'},
+            # job_works 변환 → 결과가 들어간 작업본, groups 변환 → 지우면 함께 지워질 {jobs, works}
+            "bindings": bindings,
+            "range_label": work_binding.range_label,
+            "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영 가능 여부
             "notices": _conversion_notices(request),  # 반영·기록 삭제 결과 안내
             "bible": bible_service.bible_summary(bible),
             "bible_source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화
@@ -252,7 +248,7 @@ def _seq_param(request: Request, key: str) -> list[int]:
 def _conversion_notices(request: Request) -> list[tuple[str, str]]:
     """변환 기록 반영·삭제 결과 안내: [(종류 success/warn, 문구), …]"""
     q = request.query_params
-    label = conversion_service.seq_label
+    label = work_binding.seq_label
     notices = []
     applied = _seq_param(request, "applied")
     if applied and q.get("work", "").isdigit() and q.get("v", "").isdigit():
@@ -354,8 +350,8 @@ def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form
     if not seqs:
         return RedirectResponse(url=f"/projects/{project_id}?jobs_none=1#ai-convert", status_code=303)
     try:
-        result = conversion_service.delete_jobs(db, project, seqs)
-    except ConversionStartError as exc:
+        result = work_binding.delete(db, project, seqs)
+    except work_binding.WorkBindingError as exc:
         logger.warning("변환 기록 삭제 안 함: project=%s 변환 %s: %s", project_id, seqs, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     except Exception:

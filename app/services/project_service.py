@@ -12,7 +12,7 @@ from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_CANCELLING, JOB_QUEUED, JOB_RUNNING, ConversionJob
 from app.models.project import STATUS_REGISTERED, STATUS_UPLOADED, TYPE_LABELS, TYPE_DRAMA, Project
 from app.models.script_version import ScriptVersion
-from app.services import file_service
+from app.services import file_service, work_binding
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +260,7 @@ def has_active_job(db: Session, project_id: int) -> bool:
 def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
     """선택한 작품과 관련 정보를 모두 완전히 삭제한다. (되돌릴 수 없음)
 
-    - DB: 작품, AI 변환 기록, 인물표 생성 기록, 대본 버전 목록
+    - DB: 작품, AI 변환 기록, 인물표 생성 기록, 대본 버전 목록, 작업본 묶임
     - 파일: data/uploads/{작품ID}/ 전체 (원고, 작업본·버전, 변환 결과·캐시, 인물표, 오디오북 파일, 백업)
     작품마다 따로 처리하고, 삭제하지 못한 작품은 그대로 남는다.
     """
@@ -283,6 +283,7 @@ def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
             continue
         # 2) DB 기록 삭제. 실패하면 폴더를 되돌려 작품을 원래대로 둔다.
         try:
+            work_binding.forget_project(db, project_id)
             for model in (ConversionJob, BibleJob, ScriptVersion):
                 db.execute(delete(model).where(model.project_id == project_id))
             db.delete(project)

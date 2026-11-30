@@ -51,6 +51,11 @@ def project_upload_dir(project_id: int) -> Path:
     return config.UPLOAD_DIR / str(project_id)
 
 
+def conversion_dir(project_id: int) -> Path:
+    """AI 변환 결과(job{id}.json)와 구간별 캐시(cache/) 폴더."""
+    return project_upload_dir(project_id) / "conversion"
+
+
 def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple[str, str]:
     """DOCX 파일을 검증한 뒤 프로젝트 폴더에 저장한다.
 
@@ -182,7 +187,7 @@ def remove_project_dir(project_id: int) -> None:
 # 작품 폴더는 파일 하나씩 지우지 않고 '삭제 대기' 이름으로 한 번에 옮긴 뒤 지운다.
 # DB 가 지운 작품의 번호를 새 작품에 다시 쓰므로, 일부 파일만 남으면 새 작품에 섞이기 때문이다.
 _DELETING_PREFIX = ".deleting-"
-DELETING_PREFIX = _DELETING_PREFIX  # 작업본 폴더 삭제에도 씀 (script_store.detach_work)
+DELETING_PREFIX = _DELETING_PREFIX  # 작업본 폴더 삭제에도 씀 (work_binding._detach_work)
 
 
 def detach_project_dir(project_id: int) -> Path | None:

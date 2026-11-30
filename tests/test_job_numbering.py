@@ -1,4 +1,4 @@
-"""작업 번호: 작품마다 1부터 세는 순번, 변환 ↔ 작업본 버전 연결, 예전 기록 정리."""
+"""작업 번호: 작품마다 1부터 세는 순번, 변환 ↔ 작업본 버전 연결(작업본 묶임), 예전 기록 정리."""
 from sqlalchemy import select
 
 from app import config
@@ -6,11 +6,13 @@ from app.database import SessionLocal
 from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_COMPLETED, JOB_FAILED, ConversionJob
 from app.models.script_version import ScriptVersion
-from app.services import ai_converter, job_numbering
+from app.models.script import Script
+from app.services import ai_converter, job_numbering, script_store, work_binding
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import FakeModel, _docx, entry
 from tests.test_bible import project_ready  # noqa: F401  (픽스처 재사용)
 from tests.test_script_editor import sync_jobs  # noqa: F401  (픽스처 재사용)
+from tests.test_works import bound_version
 
 
 def _new_project(client, title: str) -> int:
@@ -24,9 +26,10 @@ def _jobs(pid: int) -> list[tuple]:
     db = SessionLocal()
     try:
         rows = db.scalars(select(ConversionJob).where(ConversionJob.project_id == pid).order_by(ConversionJob.id))
-        return [(j.seq, j.status, j.script_version) for j in rows]
+        rows = list(rows)
     finally:
         db.close()
+    return [(j.seq, j.status, bound_version(pid, j.seq, j.work)) for j in rows]
 
 
 def _notes(pid: int) -> list[str]:
@@ -122,6 +125,11 @@ def test_number_existing_jobs(client):
     before = _backups()
 
     job_numbering.number_existing_jobs()
+    made = _backups() - before
+    assert len(made) == 1  # 바꾸기 전 DB 백업
+    work_binding.migrate_notes()  # 서버 시작 순서와 같게: 순번 정리 다음에 메모 → 묶임 표
+    for pid in (a, b):  # 묶임은 지금 있는 작업본만 보여 주므로 작업본 파일을 둔다
+        script_store.save_working(pid, script_store.WorkingScript(script=Script(title="예전")))
 
     assert _jobs(a) == [(1, JOB_FAILED, None), (2, JOB_COMPLETED, 1), (3, JOB_COMPLETED, 3)]
     assert _jobs(b) == [(1, JOB_COMPLETED, 1)]
@@ -131,13 +139,13 @@ def test_number_existing_jobs(client):
     db = SessionLocal()
     assert [(j.project_id, j.seq) for j in db.scalars(select(BibleJob).order_by(BibleJob.id))] == [(b, 1), (a, 1), (b, 2)]
     db.close()
-    made = _backups() - before
-    assert len(made) == 1  # 바꾸기 전 DB 백업
 
     # 다시 실행해도 바뀌지 않고 백업도 새로 만들지 않음
+    snapshot = _backups()
     job_numbering.number_existing_jobs()
+    work_binding.migrate_notes()
     assert _jobs(a) == [(1, JOB_FAILED, None), (2, JOB_COMPLETED, 1), (3, JOB_COMPLETED, 3)]
-    assert _backups() - before == made
+    assert _backups() == snapshot
 
     page = client.get(f"/projects/{a}").text
-    assert "변환 #3 · " in page and "<strong>작업본 1</strong>에 반영" in page
+    assert "변환 #3 · " in page and "<strong>작업본 1</strong></a>에 반영" in page
