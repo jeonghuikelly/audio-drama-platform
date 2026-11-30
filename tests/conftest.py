@@ -37,6 +37,16 @@ def client():
 
 
 @pytest.fixture()
+def sync_jobs(monkeypatch):
+    """AI 작업(변환·인물표 생성)을 백그라운드 스레드 대신 바로 실행. AI 설정은 가짜 키 (호출은 각 테스트가 바꿔 끼움)."""
+    from app import config
+    from app.services import ai_job
+    monkeypatch.setattr(ai_job, "launch", ai_job.run)
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+
+
+@pytest.fixture()
 def upload_dir() -> Path:
     return Path(os.environ["UPLOAD_DIR"])
 

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
-from app.services import llm, conversion_service, file_service, project_service, script_service, script_store, work_binding
+from app.services import ai_job, llm, conversion_service, file_service, project_service, script_service, script_store, work_binding
 from app.services.conversion_service import ConversionStartError
 from app.services.docx_parser import ManuscriptParseError
 from app.services.file_service import FileValidationError
@@ -166,10 +166,10 @@ def _render_detail(
     works, jobs = [], []
     bindings = work_binding.Bindings()
     if db is not None:
-        job = conversion_service.latest_job(db, project.id)
+        job = ai_job.latest(db, conversion_service.KIND, project.id)
         works = script_store.work_cards(db, project.id)
         bindings = work_binding.view(db, project.id)
-        jobs = [{"job": j, "stats": conversion_service.job_summary(j),
+        jobs = [{"job": j, "stats": ai_job.summary(j),
                  "can_apply": conversion_service.has_result(project.id, j)}
                 for j in conversion_service.list_jobs(db, project.id)]
     from app.services import audiobook_service, bible_service  # 순환 import 방지
@@ -183,7 +183,7 @@ def _render_detail(
         except Exception:
             logger.exception("오디오북 대본 만들기 실패: project=%s", project.id)
             audiobook_error = "오디오북 대본을 만들지 못했습니다. (logs/app.log 참고)"
-    bible_job = bible_service.latest_job(db, project.id) if db is not None else None
+    bible_job = ai_job.latest(db, bible_service.KIND, project.id) if db is not None else None
     # 인물표 기준 대본: 모든 작업본의 화를 모은 작품 전체 대본
     combined = script_store.combined_script(project.id, project.title,
                                             [e.title for e in analysis.episodes] if analysis else [])
@@ -211,9 +211,9 @@ def _render_detail(
             "audiobook": audiobook,
             "audiobook_error": audiobook_error,
             "job": job,
-            "job_summary": conversion_service.job_summary(job),
-            "job_progress": conversion_service.progress_info(db, job) if job is not None and job.is_active else None,
-            "fmt_duration": conversion_service.format_duration,
+            "job_summary": ai_job.summary(job),
+            "job_progress": ai_job.progress(db, conversion_service.KIND, job) if job is not None and job.is_active else None,
+            "fmt_duration": ai_job.format_duration,
             "works": works,  # 작업본마다: 요약, 지금 내용이 어느 버전인지, 최근 버전 (script_store.work_cards)
             "work_numbers": [c["work"] for c in works],
             "edited_works": [c for c in works if c["edited_titles"]],  # 직접 수정한 화가 있는 작업본
@@ -228,8 +228,8 @@ def _render_detail(
             "bible_source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화
             "bible_outdated": bible_service.is_outdated(bible, combined),  # 만든 뒤 대본이 바뀜
             "bible_job": bible_job,
-            "bible_job_summary": bible_service.job_summary(bible_job),
-            "bible_progress": bible_service.progress_info(db, bible_job) if bible_job is not None and bible_job.is_active else None,
+            "bible_job_summary": ai_job.summary(bible_job),
+            "bible_progress": ai_job.progress(db, bible_service.KIND, bible_job) if bible_job is not None and bible_job.is_active else None,
             "backend_problem": llm.problem(),
             "ai": llm.info(),
             "speaker_threshold": config.SPEAKER_CONFIDENCE_THRESHOLD,
@@ -276,7 +276,7 @@ def _type_locked(project, db: Session | None) -> bool:
     from app.services import audiobook_service
     if audiobook_service.book_path(project.id).exists() or script_store.list_works(project.id):
         return True
-    return db is not None and conversion_service.latest_job(db, project.id) is not None
+    return db is not None and ai_job.latest(db, conversion_service.KIND, project.id) is not None
 
 
 @router.post("/projects/{project_id}/convert", response_class=HTMLResponse)
@@ -370,12 +370,10 @@ def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form
 @router.get("/projects/{project_id}/convert/status")
 def conversion_status(project_id: int, db: Session = Depends(get_db)):
     """가장 최근 변환의 진행 상태 (작품 상세 화면이 2초마다 읽음): 진행률·경과·남은 예상 시간."""
-    job = conversion_service.latest_job(db, project_id)
+    job = ai_job.latest(db, conversion_service.KIND, project_id)
     if job is None:
         return JSONResponse({"active": False}, headers={"Cache-Control": "no-store"})
-    info = conversion_service.progress_info(db, job)
-    info["seq"] = job.seq
-    return JSONResponse(info, headers={"Cache-Control": "no-store"})
+    return JSONResponse(ai_job.progress(db, conversion_service.KIND, job), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/projects/{project_id}/convert/cancel", response_class=HTMLResponse)
@@ -386,7 +384,7 @@ def cancel_conversion(project_id: int, request: Request, db: Session = Depends(g
             request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
         )
     try:
-        conversion_service.request_cancel(db, project_id)
+        ai_job.request_cancel(db, conversion_service.KIND, project_id)
     except ConversionStartError as exc:
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     return RedirectResponse(url=f"/projects/{project_id}#ai-convert", status_code=303)

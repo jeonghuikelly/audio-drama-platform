@@ -27,7 +27,7 @@ from app.models.project import STATUS_CONVERTED, STATUS_UPLOADED, Project
 from app.models.script import Script
 from app.models.script_version import SOURCE_AI, ScriptVersion
 from app.models.work_binding import WorkBinding
-from app.services import file_service, job_numbering, script_store
+from app.services import ai_job, file_service, job_numbering, script_store
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ def delete(db: Session, project: Project, seqs: list[int]) -> JobDeleteResult:
             "삭제하지 않았습니다. 변환이 끝나거나 중단된 뒤 다시 시도해 주세요."
         )
     from app.services import bible_service  # 순환 import 방지 (bible_service → conversion_service → 이 module)
-    bible_job = bible_service.latest_job(db, project.id)
+    bible_job = ai_job.latest(db, bible_service.KIND, project.id)
     if bible_job is not None and bible_job.is_active and works and (bible_job.work == 0 or bible_job.work in works):
         raise WorkBindingError(
             "인물표·장소표를 생성하는 중이라 작업본을 삭제하지 않았습니다. 생성이 끝난 뒤 다시 시도해 주세요."

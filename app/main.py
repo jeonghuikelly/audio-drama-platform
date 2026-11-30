@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import config
 from app.database import init_db
 from app.routers import audiobook, bible, projects, script
-from app.services import bible_service, conversion_service, file_service, job_numbering, work_binding
+from app.services import ai_job, bible_service, conversion_service, file_service, job_numbering, work_binding  # noqa: F401  (bible_service: 인물표 생성 종류를 ai_job 에 등록)
 
 
 def setup_logging() -> None:
@@ -49,9 +49,8 @@ async def lifespan(app: FastAPI):
     init_db()
     job_numbering.number_existing_jobs()  # 예전 작업 기록에 작품별 순번 (처음 한 번만, 바꾸기 전 DB 백업)
     work_binding.migrate_notes()  # 예전 버전 메모의 변환 연결을 묶임 표로 (옮길 것이 있을 때만, 옮기기 전 DB 백업)
-    conversion_service.mark_interrupted_jobs()
+    ai_job.recover_interrupted()  # 변환·인물표 생성: 끝나지 못한 AI 작업을 실패로 표시
     conversion_service.migrate_legacy_results()
-    bible_service.mark_interrupted_jobs()
     work_binding.purge_orphans()  # 변환 기록을 모두 지운 작업본 정리
     file_service.purge_leftovers()  # 작품 삭제 때 다 지우지 못한 폴더가 있으면 다시 지움
     logger.info("서버 시작: DB=%s, 업로드 폴더=%s", config.DATABASE_PATH, config.UPLOAD_DIR)

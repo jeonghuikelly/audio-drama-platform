@@ -83,7 +83,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pytest -q
 ```
 
-- 현재 **195개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
+- 현재 **197개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
 - `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 4개는 건너뜁니다.
 
 ## 5. 작업 흐름
@@ -147,7 +147,7 @@ audio-drama-platform/
 │   ├── services/
 │   │   ├── llm/         # ★ AI 공급자 교체형 연결: claude_provider, gemini_provider, openai_provider
 │   │   ├── docx_parser · text_cleaner · draft_builder   # 원고 분석, 규칙 기반 초안
-│   │   ├── ai_converter · conversion_service · job_numbering · work_binding   # AI 대본 변환, 작업 실행, 작품별 작업 번호, 변환 ↔ 작업본 묶임
+│   │   ├── ai_job · ai_converter · conversion_service · job_numbering · work_binding   # AI 작업 공용(시작·중단·진행률), AI 대본 변환, 작품별 작업 번호, 변환 ↔ 작업본 묶임
 │   │   ├── script_store · script_upload · xlsx_writer · xlsx_reader   # 작업본, 버전, XLSX 입출력
 │   │   ├── bible_generator · bible_service · bible_xlsx  # 인물표·장소표·줄거리
 │   │   └── audiobook_parser · audiobook_sentences · audiobook_script · audiobook_xlsx · audiobook_service  # 오디오북

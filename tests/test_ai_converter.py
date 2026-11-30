@@ -226,16 +226,6 @@ def project_id(client):
     return res.headers["location"].split("/")[2].split("?")[0]
 
 
-@pytest.fixture()
-def sync_jobs(monkeypatch):
-    """백그라운드 스레드 대신 바로 실행."""
-    from app.services import conversion_service
-    from app import config
-    monkeypatch.setattr(conversion_service, "launch", conversion_service.run_job)
-    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-
-
 def test_convert_requires_api_key(client, project_id, monkeypatch):
     from app import config
     monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
@@ -293,7 +283,8 @@ def test_interrupted_jobs_marked_failed(client, project_id):
     job = ConversionJob(project_id=int(project_id), status=JOB_RUNNING, model="m", effort="medium")
     db.add(job)
     db.commit()
-    conversion_service.mark_interrupted_jobs()
+    from app.services import ai_job
+    ai_job.recover_interrupted()
     db.refresh(job)
     assert job.status == JOB_FAILED and "재시작" in job.error
     db.close()

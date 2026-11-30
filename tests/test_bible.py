@@ -208,8 +208,7 @@ def _docx_bytes() -> bytes:
 
 
 @pytest.fixture()
-def project_ready(client, monkeypatch):
-    from app import config
+def project_ready(client, sync_jobs, monkeypatch):
     from app.database import SessionLocal
     res = client.post("/projects", data={"title": "설정 작품", "description": ""},
                       files={"manuscript": ("원고.docx", _docx_bytes(), DOCX_MIME)}, follow_redirects=False)
@@ -217,9 +216,6 @@ def project_ready(client, monkeypatch):
     db = SessionLocal()
     script_store.merge_ai_result(db, pid, working_script(), ["1. 시작", "2. 끝", "외전 1. 과거"], {}, note="t")
     db.close()
-    monkeypatch.setattr(bible_service, "launch", bible_service.run_job)
-    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.setattr(ai_converter, "call_model", FakeBibleModel())
     return pid
 

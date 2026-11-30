@@ -11,7 +11,6 @@ from app.services import ai_converter, job_numbering, script_store, work_binding
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import FakeModel, _docx, entry
 from tests.test_bible import project_ready  # noqa: F401  (픽스처 재사용)
-from tests.test_script_editor import sync_jobs  # noqa: F401  (픽스처 재사용)
 from tests.test_works import bound_version
 
 

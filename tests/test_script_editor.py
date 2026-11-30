@@ -221,15 +221,6 @@ def test_upload_cancel(client, project_with_script):
 # ------------------------------------------------------------- AI 반영 / 덮어쓰기 / 중단
 
 
-@pytest.fixture()
-def sync_jobs(monkeypatch):
-    from app import config
-    from app.services import conversion_service
-    monkeypatch.setattr(conversion_service, "launch", conversion_service.run_job)
-    monkeypatch.setattr(config, "AI_PROVIDER", "claude-api")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-
-
 def test_ai_merge_keeps_order_and_overwrite_confirm(client, sync_jobs, monkeypatch):
     res = client.post("/projects", data={"title": "병합", "description": ""},
                       files={"manuscript": ("원고.docx", _docx(), DOCX_MIME)}, follow_redirects=False)
@@ -270,7 +261,8 @@ def test_cancel_keeps_finished_chunk(client, sync_jobs, monkeypatch):
     def first_call_then_cancel(system, user, schema=None):
         # 1화 변환 중에 사용자가 [변환 중단]을 누른 상황
         db = SessionLocal()
-        conversion_service.request_cancel(db, pid)
+        from app.services import ai_job
+        ai_job.request_cancel(db, conversion_service.KIND, pid)
         db.close()
         return {"lines": [entry(2, character="김 씨", confidence=0.9)], "new_characters": [], "renames": []}, ai_converter.Usage()
 

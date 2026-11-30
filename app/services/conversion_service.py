@@ -2,7 +2,6 @@
 import json
 import logging
 import re
-import threading
 from datetime import datetime
 from io import BytesIO
 
@@ -13,11 +12,8 @@ from app import config
 from app.database import SessionLocal
 from app.models.conversion import (
     JOB_CANCELLED,
-    JOB_CANCELLING,
     JOB_COMPLETED,
-    JOB_FAILED,
     JOB_QUEUED,
-    JOB_RUNNING,
     ConversionJob,
 )
 from app.models.script import Episode, Script
@@ -31,6 +27,7 @@ from app.models.project import (
 )
 from app.services import (
     ai_converter,
+    ai_job,
     draft_builder,
     file_service,
     job_numbering,
@@ -54,14 +51,6 @@ class ConversionStartError(Exception):
 conversion_dir = file_service.conversion_dir
 
 
-def latest_job(db: Session, project_id: int) -> ConversionJob | None:
-    """가장 최근 변환 (변환 기록에서 삭제한 것은 빼고)."""
-    return db.scalars(
-        select(ConversionJob).where(ConversionJob.project_id == project_id, ConversionJob.deleted.is_(False))
-        .order_by(ConversionJob.id.desc())
-    ).first()
-
-
 def latest_completed_job(db: Session, project_id: int) -> ConversionJob | None:
     return db.scalars(
         select(ConversionJob)
@@ -83,7 +72,7 @@ def has_result(project_id: int, job: ConversionJob) -> bool:
     """작업본에 반영할 수 있는 결과가 있는지. (끝났고, 결과 파일에 화가 1개 이상)"""
     if job.is_active or not job.result_filename or not (conversion_dir(project_id) / job.result_filename).exists():
         return False
-    return job_summary(job).get("episodes", 1) > 0
+    return ai_job.summary(job).get("episodes", 1) > 0
 
 
 TARGET_NEW = "new"  # 변환 대상: 새 작업본
@@ -117,11 +106,11 @@ def start_conversion(
     count = len(manuscript.episodes)
     if not (1 <= episode_from <= episode_to <= count):
         raise ConversionStartError(f"변환 범위가 올바르지 않습니다. (1 ~ {count}화 사이에서 선택)")
-    active = latest_job(db, project.id)
+    active = ai_job.latest(db, KIND, project.id)
     if active is not None and active.is_active:
         raise ConversionStartError("이미 변환이 진행 중입니다.")
     from app.services import bible_service  # 순환 import 방지
-    bible_job = bible_service.latest_job(db, project.id)
+    bible_job = ai_job.latest(db, bible_service.KIND, project.id)
     if bible_job is not None and bible_job.is_active:
         raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 변환해 주세요.")
     work, is_new = resolve_target(project.id, target)
@@ -151,7 +140,7 @@ def start_conversion(
     logger.info("AI 변환 시작: project=%s 변환 #%s (job=%s) → 작업본 %s%s 범위=%d~%d화 model=%s effort=%s",
                 project.id, job.seq, job.id, work, " (새로)" if is_new else " (이어서)", episode_from, episode_to,
                 job.model, job.effort)
-    launch(job.id)
+    ai_job.launch(KIND, job.id)
     return job
 
 
@@ -180,11 +169,11 @@ def apply_results(db: Session, project: Project, seqs: list[int], target: str | 
     jobs = _selected_jobs(db, project.id, seqs)
     if not jobs:
         raise ConversionStartError("변환 기록을 찾을 수 없습니다.")
-    active = latest_job(db, project.id)
+    active = ai_job.latest(db, KIND, project.id)
     if active is not None and active.is_active:
         raise ConversionStartError("AI 변환이 진행 중입니다. 변환이 끝난 뒤 반영해 주세요.")
     from app.services import bible_service  # 순환 import 방지
-    bible_job = bible_service.latest_job(db, project.id)
+    bible_job = ai_job.latest(db, bible_service.KIND, project.id)
     if bible_job is not None and bible_job.is_active:
         raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 반영해 주세요.")
     usable = [j for j in jobs if has_result(project.id, j)]
@@ -226,92 +215,89 @@ def apply_results(db: Session, project: Project, seqs: list[int], target: str | 
     return version, applied, skipped
 
 
-def launch(job_id: int) -> None:
-    """백그라운드 스레드에서 변환 실행. (테스트에서는 바로 실행하도록 바꿔 끼운다)"""
-    threading.Thread(target=run_job, args=(job_id,), daemon=True, name=f"convert-{job_id}").start()
+def _run(db: Session, job: ConversionJob, ctx: ai_job.Context) -> None:
+    """변환 할 일 (ai_job.run 이 백그라운드에서 부름): 구간별 AI 호출 → 결과 저장 → 고른 작업본에 반영."""
+    project = db.get(Project, job.project_id)
+    manuscript = script_service.analyze(project)
+    draft = draft_builder.build_script(manuscript, title=project.title)
+    indexes = list(range(job.episode_from - 1, job.episode_to))
+    plan = ai_converter.plan_chunks(draft, indexes)
+    job.total_chunks = sum(len(c) for _, c in plan)
+    job.total_lines = sum(len(chunk) for _, chunks in plan for chunk in chunks)
+    db.commit()
 
+    def on_chunk_start(lines: int) -> None:
+        job.chunk_lines = lines
+        job.chunk_started_at = datetime.now()
+        db.commit()
 
-def run_job(job_id: int) -> None:
-    db = SessionLocal()
+    def on_chunk_done(lines: int, ai_lines: int, seconds: float) -> None:
+        job.done_lines = min(job.done_lines + lines, job.total_lines)
+        job.chunk_lines = 0
+        job.chunk_started_at = None
+        if ai_lines:  # 캐시로 건너뛴 구간은 시간 계산에서 뺌
+            job.ai_lines += ai_lines
+            job.ai_seconds = round(job.ai_seconds + seconds, 2)
+        db.commit()
+
+    def on_progress(done: int, total: int, label: str, usage: ai_converter.Usage) -> None:
+        job.done_chunks = min(done, job.total_chunks)
+        job.total_chunks = max(total, job.total_chunks)
+        job.current_label = label[:200]
+        ctx.store_usage(usage)
+        db.commit()
+
+    order_titles = [e.title for e in draft.episodes]
     try:
-        job = db.get(ConversionJob, job_id)
-        project = db.get(Project, job.project_id)
-        job.status = JOB_RUNNING
-        db.commit()
-
-        manuscript = script_service.analyze(project)
-        draft = draft_builder.build_script(manuscript, title=project.title)
-        indexes = list(range(job.episode_from - 1, job.episode_to))
-        plan = ai_converter.plan_chunks(draft, indexes)
-        job.total_chunks = sum(len(c) for _, c in plan)
-        job.total_lines = sum(len(chunk) for _, chunks in plan for chunk in chunks)
-        db.commit()
-
-        def on_chunk_start(lines: int) -> None:
-            job.chunk_lines = lines
-            job.chunk_started_at = datetime.now()
-            db.commit()
-
-        def on_chunk_done(lines: int, ai_lines: int, seconds: float) -> None:
-            job.done_lines = min(job.done_lines + lines, job.total_lines)
-            job.chunk_lines = 0
-            job.chunk_started_at = None
-            if ai_lines:  # 캐시로 건너뛴 구간은 시간 계산에서 뺌
-                job.ai_lines += ai_lines
-                job.ai_seconds = round(job.ai_seconds + seconds, 2)
-            db.commit()
-
-        def on_progress(done: int, total: int, label: str, usage: ai_converter.Usage) -> None:
-            job.done_chunks = min(done, job.total_chunks)
-            job.total_chunks = max(total, job.total_chunks)
-            job.current_label = label[:200]
-            _store_usage(job, usage)
-            db.commit()
-
-        def should_stop() -> bool:
-            # 다른 요청(중단 버튼)이 바꾼 상태를 DB에서 다시 읽는다
-            db.refresh(job)
-            return job.status == JOB_CANCELLING
-
-        order_titles = [e.title for e in draft.episodes]
-        try:
-            result = ai_converter.convert_script(
-                draft, indexes, cache_dir=conversion_dir(project.id) / "cache",
-                on_progress=on_progress, should_stop=should_stop,
-                on_chunk_start=on_chunk_start, on_chunk_done=on_chunk_done,
-            )
-            cancelled = False
-        except ai_converter.ConversionCancelled as stop:
-            result = stop.partial
-            cancelled = True
-
-        _save_result_file(project.id, job, result)
-        version = work_binding.bind_result(
-            db, project.id, job.work, result.script, order_titles, result.registry.characters, [job],
-            work_binding.KIND_PARTIAL if cancelled else work_binding.KIND_CONVERT,
+        result = ai_converter.convert_script(
+            draft, indexes, cache_dir=conversion_dir(project.id) / "cache",
+            on_progress=on_progress, should_stop=ctx.should_stop,
+            on_chunk_start=on_chunk_start, on_chunk_done=on_chunk_done,
         )
-        _store_usage(job, result.usage)
-        job.summary = json.dumps(result.stats, ensure_ascii=False)
-        job.finished_at = datetime.now()
-        if cancelled:
-            job.status = JOB_CANCELLED
-            job.current_label = f"중단됨 ({len(result.script.episodes)}개 화 반영)"
-        else:
-            job.status = JOB_COMPLETED
-            job.done_chunks = job.total_chunks
-            job.current_label = "완료"
-        project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_UPLOADED
-        db.commit()
-        logger.info("AI 변환 %s: project=%s 변환 #%s (job=%s) → 작업본 %s v%s 비용≈$%.3f 통계=%s",
-                    "중단" if cancelled else "완료", project.id, job.seq, job.id, job.work, version.version if version else "-",
-                    job.cost_usd, result.stats)
-    except Exception as exc:
-        db.rollback()
-        message = str(exc) if isinstance(exc, (ai_converter.ConversionError,)) else "변환 중 오류가 발생했습니다. (logs/app.log 참고)"
-        logger.exception("AI 변환 실패: job=%s", job_id)
-        _mark_failed(db, job_id, message)
-    finally:
-        db.close()
+        cancelled = False
+    except ai_converter.ConversionCancelled as stop:
+        result = stop.partial
+        cancelled = True
+
+    _save_result_file(project.id, job, result)
+    version = work_binding.bind_result(
+        db, project.id, job.work, result.script, order_titles, result.registry.characters, [job],
+        work_binding.KIND_PARTIAL if cancelled else work_binding.KIND_CONVERT,
+    )
+    project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_UPLOADED
+    if cancelled:
+        ctx.finish(JOB_CANCELLED, f"중단됨 ({len(result.script.episodes)}개 화 반영)", result.usage, result.stats)
+    else:
+        job.done_chunks = job.total_chunks
+        ctx.finish(JOB_COMPLETED, "완료", result.usage, result.stats)
+    logger.info("AI 변환 %s: project=%s 변환 #%s (job=%s) → 작업본 %s v%s 비용≈$%.3f 통계=%s",
+                "중단" if cancelled else "완료", project.id, job.seq, job.id, job.work, version.version if version else "-",
+                job.cost_usd, result.stats)
+
+
+def _on_failed(db: Session, job: ConversionJob) -> None:
+    project = db.get(Project, job.project_id)
+    if project is not None:
+        project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_CONVERT_FAILED
+
+
+# 남은 시간 기본값 (지난 기록이 없을 때): 최근 기록에서 300행 구간이 약 100~110초 (Sonnet 5.5, CLI·API 비슷)
+DEFAULT_SECONDS_PER_LINE = 0.36
+
+KIND = ai_job.Kind(
+    noun="변환", model=ConversionJob, thread="convert", error=ConversionStartError, run=_run,
+    known_errors=(ai_converter.ConversionError,),
+    failure_message="변환 중 오류가 발생했습니다. (logs/app.log 참고)",
+    interrupted_message="서버가 재시작되어 변환이 중단되었습니다. 다시 실행하면 완료된 구간은 건너뛰고 이어서 진행합니다.",
+    cancel_wait="현재 구간이 끝나면 멈춥니다",
+    no_cancel_message="중단할 변환 작업이 없습니다.",
+    counter=("done_chunks", "total_chunks", "구간"),
+    phases=(ai_job.Phase("line", planned="total_lines", done="done_lines", ai_units="ai_lines",
+                         ai_seconds="ai_seconds", default_rate=DEFAULT_SECONDS_PER_LINE, min_sample=30),),
+    step=(None, "chunk_lines", "chunk_started_at"),
+    first_unit="첫 구간이",
+    on_failed=_on_failed,
+)
 
 
 def _save_result_file(project_id: int, job: ConversionJob, result: ai_converter.ConversionResult) -> None:
@@ -327,52 +313,6 @@ def _save_result_file(project_id: int, job: ConversionJob, result: ai_converter.
     }
     (out_dir / filename).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     job.result_filename = filename
-
-
-def request_cancel(db: Session, project_id: int) -> ConversionJob:
-    """중단 요청: 진행 중인 구간이 끝나면 멈춘다. (그 구간 결과는 저장됨)"""
-    job = latest_job(db, project_id)
-    if job is None or not job.can_cancel:
-        raise ConversionStartError("중단할 변환 작업이 없습니다.")
-    job.status = JOB_CANCELLING
-    job.current_label = f"{job.current_label} — 중단 요청됨 (현재 구간이 끝나면 멈춥니다)"[:200]
-    db.commit()
-    logger.info("AI 변환 중단 요청: project=%s job=%s", project_id, job.id)
-    return job
-
-
-def _store_usage(job: ConversionJob, usage: ai_converter.Usage) -> None:
-    job.input_tokens = usage.input_tokens
-    job.output_tokens = usage.output_tokens
-    job.cache_write_tokens = usage.cache_write_tokens
-    job.cache_read_tokens = usage.cache_read_tokens
-    job.cost_usd = round(usage.cost_usd, 4)
-
-
-def _mark_failed(db: Session, job_id: int, message: str) -> None:
-    job = db.get(ConversionJob, job_id)
-    if job is None:
-        return
-    job.status = JOB_FAILED
-    job.error = message
-    job.finished_at = datetime.now()
-    project = db.get(Project, job.project_id)
-    if project is not None:
-        project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_CONVERT_FAILED
-    db.commit()
-
-
-def mark_interrupted_jobs() -> None:
-    """서버 시작 시: 이전 실행에서 끝나지 못한 작업을 실패로 표시. (다시 실행하면 캐시로 이어서 진행)"""
-    db = SessionLocal()
-    try:
-        jobs = db.scalars(select(ConversionJob).where(
-            ConversionJob.status.in_([JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING]))).all()
-        for job in jobs:
-            logger.warning("중단된 변환 작업 정리: job=%s", job.id)
-            _mark_failed(db, job.id, "서버가 재시작되어 변환이 중단되었습니다. 다시 실행하면 완료된 구간은 건너뛰고 이어서 진행합니다.")
-    finally:
-        db.close()
 
 
 def migrate_legacy_results() -> None:
@@ -414,76 +354,3 @@ def build_working_xlsx(project: Project, work: int = 1) -> tuple[BytesIO, str]:
     title = _UNSAFE_FILENAME.sub("_", project.title).strip() or f"작품{project.id}"
     work_label = f" 작업본{work}" if work > 1 else ""
     return data, f"{title}{work_label} SCver1_{datetime.now():%y%m%d}.xlsx"
-
-
-# 남은 시간 기본값 (지난 기록이 없을 때): 최근 기록에서 300행 구간이 약 100~110초 (Sonnet 5.5, CLI·API 비슷)
-DEFAULT_SECONDS_PER_LINE = 0.36
-_MIN_SAMPLE_LINES = 30  # 이보다 적게 처리했으면 그 기록으로 속도를 정하지 않음
-
-
-def seconds_per_line(db: Session, job: ConversionJob) -> tuple[float, str]:
-    """행당 걸리는 시간과 그 근거. 이번 변환에서 끝난 구간 → 같은 모델의 지난 변환(최근 10건) → 기본값 순서."""
-    if job.ai_lines >= _MIN_SAMPLE_LINES:
-        return job.ai_seconds / job.ai_lines, "이번 변환 속도 기준"
-    rows = db.execute(
-        select(ConversionJob.ai_seconds, ConversionJob.ai_lines)
-        .where(ConversionJob.model == job.model, ConversionJob.id != job.id,
-               ConversionJob.ai_lines >= _MIN_SAMPLE_LINES)
-        .order_by(ConversionJob.id.desc()).limit(10)
-    ).all()
-    if rows:
-        return sum(r[0] for r in rows) / sum(r[1] for r in rows), f"지난 변환 {len(rows)}건 속도 기준"
-    return DEFAULT_SECONDS_PER_LINE, "기본 속도 기준 (첫 구간이 끝나면 더 정확해집니다)"
-
-
-def progress_info(db: Session, job: ConversionJob, now: datetime | None = None) -> dict:
-    """진행 중인 변환의 진행률(%)·경과·남은 예상 시간.
-
-    진행률은 행 단위: 끝난 구간 + 진행 중인 구간은 예상 시간에 맞춰 채우되, 끝나기 전에는 그 구간의 95% 까지만.
-    남은 시간 = (진행 중인 구간의 남은 예상 시간) + (아직 시작하지 않은 행 × 행당 초)
-    """
-    now = now or datetime.now()
-    end = job.finished_at if job.finished_at and not job.is_active else now
-    elapsed = max((end - job.created_at).total_seconds(), 0) if job.created_at else 0
-    info = {"active": job.is_active, "status": job.status, "status_label": job.status_label,
-            "done_chunks": job.done_chunks, "total_chunks": job.total_chunks, "label": job.current_label,
-            "percent": job.progress_percent, "elapsed": int(elapsed), "remaining": None, "over": False,
-            "basis": "", "cost": round(job.cost_usd, 3),
-            "label_text": f"{job.done_chunks}/{job.total_chunks or '?'} 구간 · {job.current_label or '준비 중'}"}
-    if not job.is_active or not job.total_lines:
-        return info  # 끝났거나, 아직 준비 중 (구간 계획 전)
-    rate, basis = seconds_per_line(db, job)
-    in_chunk = 0.0
-    chunk_expected = job.chunk_lines * rate
-    if job.chunk_started_at is not None and job.chunk_lines:
-        in_chunk = max((now - job.chunk_started_at).total_seconds(), 0)
-    chunk_part = min(in_chunk / chunk_expected, 0.95) if chunk_expected else 0.0
-    done = job.done_lines + job.chunk_lines * chunk_part
-    rest_lines = max(job.total_lines - job.done_lines - job.chunk_lines, 0)
-    remaining = max(chunk_expected - in_chunk, 0) + rest_lines * rate
-    info.update(percent=round(min(done / job.total_lines * 100, 99.0), 1), remaining=int(remaining),
-                over=bool(chunk_expected) and in_chunk > chunk_expected, basis=basis)
-    return info
-
-
-def format_duration(seconds: int | None) -> str:
-    """초 → '1분 20초' / '45초' / '1시간 5분'"""
-    if seconds is None:
-        return ""
-    seconds = int(seconds)
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return f"{hours}시간 {minutes}분"
-    if minutes:
-        return f"{minutes}분 {secs}초" if secs else f"{minutes}분"
-    return f"{secs}초"
-
-
-def job_summary(job: ConversionJob | None) -> dict:
-    if job is None or not job.summary:
-        return {}
-    try:
-        return json.loads(job.summary)
-    except json.JSONDecodeError:
-        return {}

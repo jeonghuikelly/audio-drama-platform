@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.bible import Bible
 from app.routers.projects import _render_detail, _xlsx_response, templates
-from app.services import bible_service, project_service
+from app.services import ai_job, bible_service, project_service
 from app.services.bible_service import BibleStartError
 from app.services.docx_parser import ManuscriptParseError
 
@@ -31,7 +31,7 @@ def bible_page(project_id: int, request: Request, db: Session = Depends(get_db))
     bible = bible_service.load_bible(project_id)
     if bible is None:
         return _not_found(request, "인물표·장소표가 없습니다. 작품 상세 화면에서 먼저 생성해 주세요.")
-    job = bible_service.latest_job(db, project_id)
+    job = ai_job.latest(db, bible_service.KIND, project_id)
     return templates.TemplateResponse(request, "bible.html", {
         "project": project,
         "summary": bible_service.bible_summary(bible),
@@ -68,7 +68,7 @@ def _check_sizes(data: dict) -> None:
 
 @router.put("/api/projects/{project_id}/bible")
 def save_bible(project_id: int, payload: dict = Body(...), db: Session = Depends(get_db)):
-    job = bible_service.latest_job(db, project_id)
+    job = ai_job.latest(db, bible_service.KIND, project_id)
     if job is not None and job.is_active:
         return JSONResponse({"error": "생성이 진행 중일 때는 저장할 수 없습니다."}, status_code=409)
     current = bible_service.load_bible(project_id)
@@ -107,10 +107,10 @@ def generate(project_id: int, request: Request, confirm_overwrite: str = Form(""
 @router.get("/projects/{project_id}/bible/status")
 def bible_status(project_id: int, db: Session = Depends(get_db)):
     """가장 최근 인물표 생성의 진행 상태 (작품 상세 화면이 2초마다 읽음): 진행률·경과·남은 예상 시간."""
-    job = bible_service.latest_job(db, project_id)
+    job = ai_job.latest(db, bible_service.KIND, project_id)
     if job is None:
         return JSONResponse({"active": False}, headers={"Cache-Control": "no-store"})
-    return JSONResponse(bible_service.progress_info(db, job), headers={"Cache-Control": "no-store"})
+    return JSONResponse(ai_job.progress(db, bible_service.KIND, job), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/projects/{project_id}/bible/cancel", response_class=HTMLResponse)
@@ -119,7 +119,7 @@ def cancel(project_id: int, request: Request, db: Session = Depends(get_db)):
     if project is None:
         return _not_found(request)
     try:
-        bible_service.request_cancel(db, project_id)
+        ai_job.request_cancel(db, bible_service.KIND, project_id)
     except BibleStartError as exc:
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
     return RedirectResponse(url=f"/projects/{project_id}#bible", status_code=303)

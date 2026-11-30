@@ -5,11 +5,10 @@ from sqlalchemy import select
 
 from app.database import SessionLocal
 from app.models.conversion import JOB_COMPLETED, JOB_RUNNING, ConversionJob
-from app.services import ai_converter, conversion_service
+from app.services import ai_converter, ai_job, conversion_service
 from app.services.ai_converter import convert_script
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import FakeModel, _docx, _draft, entry
-from tests.test_script_editor import sync_jobs  # noqa: F401  (픽스처 재사용)
 from tests.test_works import fake_model
 
 
@@ -44,7 +43,7 @@ def test_progress_info_uses_current_then_history_then_default(client):
     try:
         # 기록 없음 → 기본 속도 (0.36초/행)
         job = _job(created_at=now - timedelta(seconds=150), chunk_started_at=now - timedelta(seconds=36))
-        info = conversion_service.progress_info(db, job, now)
+        info = ai_job.progress(db, conversion_service.KIND, job, now)
         assert "기본 속도" in info["basis"]
         # 진행 중인 구간 200행 × 0.36 = 72초 중 36초 → 절반: (300 + 100) / 600
         assert info["percent"] == 66.7
@@ -57,30 +56,30 @@ def test_progress_info_uses_current_then_history_then_default(client):
         db.add(ConversionJob(project_id=1, seq=2, status=JOB_COMPLETED, model="다른 모델", effort="medium",
                              ai_lines=300, ai_seconds=30.0))
         db.commit()
-        info = conversion_service.progress_info(db, job, now)
+        info = ai_job.progress(db, conversion_service.KIND, job, now)
         assert info["basis"] == "지난 변환 1건 속도 기준"
         assert info["remaining"] == (100 - 36) + 100 * 0.5
 
         # 이번 변환에서 끝난 구간이 있으면 그 속도 (0.4초/행)
         job.ai_lines, job.ai_seconds = 300, 120.0
-        info = conversion_service.progress_info(db, job, now)
+        info = ai_job.progress(db, conversion_service.KIND, job, now)
         assert info["basis"] == "이번 변환 속도 기준" and info["remaining"] == (80 - 36) + 40
 
         # 예상보다 오래 걸리면 그 구간은 95% 까지만, '곧 끝남'
         job.chunk_started_at = now - timedelta(seconds=500)
-        info = conversion_service.progress_info(db, job, now)
+        info = ai_job.progress(db, conversion_service.KIND, job, now)
         assert info["over"] and info["percent"] == round((300 + 200 * 0.95) / 600 * 100, 1)
         assert info["remaining"] == 40  # 아직 시작 안 한 100행만
 
         # 구간 계획 전(행 수 모름)이나 끝난 변환은 남은 시간 없음
-        assert conversion_service.progress_info(db, _job(total_lines=0), now)["remaining"] is None
-        assert conversion_service.progress_info(db, _job(status=JOB_COMPLETED), now)["active"] is False
+        assert ai_job.progress(db, conversion_service.KIND, _job(total_lines=0), now)["remaining"] is None
+        assert ai_job.progress(db, conversion_service.KIND, _job(status=JOB_COMPLETED), now)["active"] is False
     finally:
         db.close()
 
 
 def test_format_duration():
-    f = conversion_service.format_duration
+    f = ai_job.format_duration
     assert (f(45), f(60), f(80), f(3900), f(None)) == ("45초", "1분", "1분 20초", "1시간 5분", "")
 
 
@@ -109,6 +108,7 @@ def test_run_job_records_lines_and_status_endpoint(client, sync_jobs, monkeypatc
         db.close()
     page = client.get(f"/projects/{pid}").text
     assert "data-job-progress" in page and "남은 예상 약" in page and "/static/js/job_progress.js" in page
+    assert f"data-url=\"/projects/{pid}/convert/status\"" in page and " 구간 · " in page  # 공용 진행 상자
     assert '<meta http-equiv="refresh"' not in page.replace("<noscript><meta http-equiv=\"refresh\"", "")
     data = client.get(f"/projects/{pid}/convert/status").json()
     assert data["active"] is True and data["remaining"] is not None and 0 <= data["percent"] < 100
@@ -137,7 +137,7 @@ def test_bible_progress_info(client):
     try:
         # 기본 속도: 글자당 0.0025초, 화당 정리 10초 (최소 15초)
         job = _bjob(created_at=now - timedelta(seconds=60), step_started_at=now - timedelta(seconds=15))
-        info = bible_service.progress_info(db, job, now)
+        info = ai_job.progress(db, bible_service.KIND, job, now)
         assert "기본 속도" in info["basis"] and info["label_text"] == "1/3 단계 · 2화 정보 수집"
         # 전체 예상 = 20000×0.0025 + max(2×10, 15) = 50 + 20 = 70초 / 진행 = 8000×0.0025 + 15 = 35초 → 50%
         assert info["percent"] == 50.0
@@ -145,20 +145,20 @@ def test_bible_progress_info(client):
         # 작품 전체 정리 단계
         job.step_kind, job.step_units, job.collect_done = "merge", 2, 20000
         job.step_started_at = now - timedelta(seconds=5)
-        info = bible_service.progress_info(db, job, now)
+        info = ai_job.progress(db, bible_service.KIND, job, now)
         assert info["remaining"] == 15 and info["percent"] == round((50 + 5) / 70 * 100, 1)
         # 지난 생성 기록의 속도 (같은 모델)
         db.add(BibleJob(project_id=1, seq=1, status="completed", model="m1", effort="medium",
                         ai_collect_units=10000, ai_collect_seconds=50.0, ai_merge_units=4, ai_merge_seconds=60.0))
         db.commit()
-        info = bible_service.progress_info(db, job, now)
+        info = ai_job.progress(db, bible_service.KIND, job, now)
         assert info["basis"] == "지난 생성 1건 속도 기준" and info["remaining"] == 30 - 5  # 화당 15초 × 2
         # 이번 생성에서 끝난 화가 있으면 그 속도
         job.ai_collect_units, job.ai_collect_seconds = 8000, 8.0
-        assert bible_service.progress_info(db, job, now)["basis"] == "이번 생성 속도 기준"
+        assert ai_job.progress(db, bible_service.KIND, job, now)["basis"] == "이번 생성 속도 기준"
         # 준비 중이거나 끝난 생성은 남은 시간 없음
-        assert bible_service.progress_info(db, _bjob(collect_total=0), now)["remaining"] is None
-        assert bible_service.progress_info(db, _bjob(status=JOB_COMPLETED), now)["active"] is False
+        assert ai_job.progress(db, bible_service.KIND, _bjob(collect_total=0), now)["remaining"] is None
+        assert ai_job.progress(db, bible_service.KIND, _bjob(status=JOB_COMPLETED), now)["active"] is False
     finally:
         db.close()
 
@@ -192,3 +192,39 @@ def test_bible_run_records_steps_and_status(client, project_ready):  # noqa: F81
     assert f'data-url="/projects/{pid}/bible/status"' in page and "/static/js/job_progress.js" in page
     data = client.get(f"/projects/{pid}/bible/status").json()
     assert data["active"] is True and data["remaining"] is not None and "단계 ·" in data["label_text"]
+
+
+def test_bible_history_rates_are_per_phase(client):
+    """지난 기록은 단계마다 따로 고른다: 수집을 거의 캐시로 건너뛴 기록(2,000자 미만)은 수집 속도에 쓰지 않고, 정리 속도에만 쓴다."""
+    now = datetime(2026, 11, 20, 12, 0, 0)
+    db = SessionLocal()
+    try:
+        db.add(BibleJob(project_id=1, seq=1, status="completed", model="m1", effort="medium",
+                        ai_collect_units=500, ai_collect_seconds=50.0, ai_merge_units=2, ai_merge_seconds=60.0))
+        db.commit()
+        job = _bjob(step_kind="merge", step_units=2, collect_done=20000, step_started_at=now - timedelta(seconds=5))
+        info = ai_job.progress(db, bible_service.KIND, job, now)
+        assert "기본 속도" in info["basis"]  # 수집 속도: 기본값 (500자 기록은 빼고)
+        assert info["remaining"] == 60 - 5  # 정리 속도: 지난 기록의 화당 30초 × 2화
+    finally:
+        db.close()
+
+
+def test_recover_interrupted_marks_both_kinds(client):
+    """서버 재시작: 끝나지 못한 변환·인물표 생성을 모두 실패로, 종류마다 안내 문구."""
+    db = SessionLocal()
+    db.add_all([ConversionJob(project_id=1, seq=1, status=JOB_RUNNING, model="m", effort="medium"),
+                BibleJob(project_id=1, seq=1, status="cancelling", model="m", effort="medium"),
+                BibleJob(project_id=1, seq=2, status=JOB_COMPLETED, model="m", effort="medium")])
+    db.commit()
+    db.close()
+    ai_job.recover_interrupted()
+    db = SessionLocal()
+    try:
+        conv = db.scalars(select(ConversionJob)).one()
+        bible = list(db.scalars(select(BibleJob).order_by(BibleJob.id)))
+        assert conv.status == "failed" and "다시 실행하면 완료된 구간은 건너뛰고" in conv.error
+        assert bible[0].status == "failed" and "다시 생성하면 끝난 화는 건너뜁니다" in bible[0].error
+        assert bible[1].status == JOB_COMPLETED and bible[0].finished_at is not None
+    finally:
+        db.close()

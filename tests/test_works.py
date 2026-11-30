@@ -17,7 +17,6 @@ from app.services.ai_converter import Usage
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import _docx, entry
 from tests.test_bible import project_ready  # noqa: F401  (픽스처 재사용)
-from tests.test_script_editor import sync_jobs  # noqa: F401  (픽스처 재사용)
 
 
 def fake_model(system, user, schema=None):

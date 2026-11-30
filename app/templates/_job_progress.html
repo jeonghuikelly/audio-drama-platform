@@ -1,0 +1,14 @@
+{# AI 작업 진행 상자 (변환 · 인물표 생성 공용). p = ai_job.progress(...) 결과, url = 상태 주소 (job_progress.js 가 2초마다 읽음) #}
+{% macro progress_box(p, url, fmt_duration) %}
+        <div class="job-progress" data-job-progress data-url="{{ url }}"
+             data-elapsed="{{ p.elapsed }}" data-remaining="{{ p.remaining if p.remaining is not none else '' }}">
+          <div class="progress-head">
+            <strong data-p-percent>{{ "%.0f"|format(p.percent) }}%</strong>
+            <span data-p-time>경과 {{ fmt_duration(p.elapsed) }}{% if p.remaining is not none %} · 남은 예상 {% if p.over %}곧 끝남 (예상보다 오래 걸리는 중){% else %}약 {{ fmt_duration(p.remaining) }}{% endif %}{% endif %}</span>
+          </div>
+          <div class="progress"><div class="progress-bar" data-p-bar style="width: {{ p.percent }}%"></div></div>
+          <p class="hint"><span data-p-label>{{ p.label_text }}</span>
+            <span class="muted" data-p-basis>{% if p.basis %}· {{ p.basis }}{% endif %}</span>
+            · 진행 상태는 자동으로 갱신되고, 끝나면 화면이 새로고침됩니다.</p>
+        </div>
+{% endmacro %}

@@ -10,7 +10,6 @@ from app.models.script_version import ScriptVersion
 from app.models.work_binding import WorkBinding
 from app.services import script_store, work_binding
 from tests.test_bible import project_ready  # noqa: F401  (픽스처 재사용)
-from tests.test_script_editor import sync_jobs  # noqa: F401  (픽스처 재사용)
 from tests.test_works import _job_row, _titles, two_works  # noqa: F401  (픽스처 재사용)
 
 

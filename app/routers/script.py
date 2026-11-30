@@ -14,7 +14,7 @@ from app.database import get_db
 from app.models.script import LineType, ScriptLine, Special
 from app.models.script_version import SOURCE_WEB
 from app.routers.projects import _xlsx_response, templates
-from app.services import conversion_service, project_service, script_store, script_upload, work_binding
+from app.services import ai_job, conversion_service, project_service, script_store, script_upload, work_binding
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -47,7 +47,7 @@ def _editor_url(project_id: int, msg: str = "", error: str = "", work: int = 1) 
 
 def _converting(db: Session, project_id: int, work: int) -> bool:
     """이 작업본으로 AI 변환이 진행 중인지. (다른 작업본은 그대로 편집할 수 있음)"""
-    job = conversion_service.latest_job(db, project_id)
+    job = ai_job.latest(db, conversion_service.KIND, project_id)
     return job is not None and job.is_active and job.work == work
 
 
