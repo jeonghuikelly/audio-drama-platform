@@ -63,9 +63,6 @@
   <button type="button" class="btn btn-small" id="add-relation">+ 관계 추가</button>
 </section>
 
-{% if backups %}
-<p class="hint">자동 백업 (다시 생성 직전): {{ backups|join(", ") }} — <code>data/uploads/{{ project.id }}/bible/backups/</code></p>
-{% endif %}
 
 <script id="bible-config" type="application/json">{{ {"projectId": project.id, "locked": locked}|tojson }}</script>
 <script src="/static/js/bible.js"></script>

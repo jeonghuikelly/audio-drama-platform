@@ -234,9 +234,12 @@ def test_generate_flow(client, project_ready):
     # 이미 있으면 다시 생성 동의 필요
     res = client.post(f"/projects/{pid}/bible/generate")
     assert res.status_code == 400 and "다시 생성" in res.text
+    stale = bible_service.bible_dir(pid) / "backups"  # 예전 버전에서 남은 백업
+    stale.mkdir(parents=True, exist_ok=True)
+    (stale / "bible_20260101_000000.json").write_text("{}", encoding="utf-8")
     assert client.post(f"/projects/{pid}/bible/generate", data={"confirm_overwrite": "1"},
                        follow_redirects=False).status_code == 303
-    assert bible_service.list_backups(pid)  # 다시 생성 전 백업
+    assert not stale.exists()  # 다시 생성이 끝나면 백업을 두지 않음
 
     assert client.get(f"/projects/{pid}/bible").status_code == 200
     dl = client.get(f"/projects/{pid}/bible.xlsx")

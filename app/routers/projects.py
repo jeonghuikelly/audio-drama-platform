@@ -3,7 +3,7 @@ import logging
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ router = APIRouter()
 templates = Jinja2Templates(directory=str(config.BASE_DIR / "app" / "templates"))
 templates.env.globals["APP_NAME"] = config.APP_NAME
 templates.env.globals["MAX_UPLOAD_SIZE_MB"] = config.MAX_UPLOAD_SIZE_MB
+templates.env.globals["MAX_PDF_SIZE_MB"] = config.MAX_PDF_SIZE_MB
 templates.env.globals["TITLE_MAX_LENGTH"] = config.TITLE_MAX_LENGTH
 templates.env.globals["DESCRIPTION_MAX_LENGTH"] = config.DESCRIPTION_MAX_LENGTH
 
@@ -99,16 +100,20 @@ def create_project(
     narrator: str = Form(""),
     worker: str = Form(""),
     manuscript: UploadFile | None = File(None),
+    manuscript_pdf: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ):
     filename = manuscript.filename if manuscript else None
     file_obj = manuscript.file if manuscript else None
+    pdf_name = manuscript_pdf.filename if manuscript_pdf else None
     form = _new_form(title, description, project_type, book_number, narrator, worker)
     try:
         project = project_service.create_project(db, title, description, file_obj, filename, project_type,
-                                                 book_number, narrator, worker)
+                                                 book_number, narrator, worker,
+                                                 pdf_obj=manuscript_pdf.file if manuscript_pdf else None,
+                                                 pdf_filename=pdf_name)
     except (ProjectValidationError, FileValidationError) as exc:
-        logger.warning("작품 등록 실패 (입력 오류): %s / title=%r, file=%r", exc, title, filename)
+        logger.warning("작품 등록 실패 (입력 오류): %s / title=%r, file=%r, pdf=%r", exc, title, filename, pdf_name)
         return templates.TemplateResponse(
             request,
             "project_new.html",
@@ -127,8 +132,9 @@ def create_project(
             status_code=500,
         )
     finally:
-        if manuscript:
-            manuscript.file.close()
+        for upload in (manuscript, manuscript_pdf):
+            if upload:
+                upload.file.close()
 
     # 등록 후 새로고침 시 중복 등록되지 않도록 상세 화면으로 이동 (PRG 패턴)
     return RedirectResponse(url=f"/projects/{project.id}?created=1", status_code=303)
@@ -194,6 +200,7 @@ def _render_detail(
             "file_exists": file_service.file_exists(project.id, project.stored_filename),
             "created": request.query_params.get("created") == "1",
             "uploaded": request.query_params.get("uploaded") == "1",
+            "replaced": request.query_params.get("replaced") == "1",
             "error": error,
             "analysis": analysis,
             "analysis_error": analysis_error,
@@ -445,6 +452,61 @@ def project_detail(project_id: int, request: Request, db: Session = Depends(get_
             request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
         )
     return _render_detail(request, project, db=db)
+
+
+def _attachment(path, filename: str, media_type: str) -> FileResponse:
+    """한글 파일명도 깨지지 않게 내려받기 (RFC 5987)."""
+    return FileResponse(path, media_type=media_type,
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
+
+
+@router.get("/projects/{project_id}/manuscript/download")
+def download_manuscript(project_id: int, request: Request, db: Session = Depends(get_db)):
+    """지금 원고(Word) 내려받기. PDF 로 올렸으면 변환한 Word, 교체했으면 교체한 Word."""
+    project = project_service.get_project(db, project_id)
+    if project is None or not file_service.file_exists(project_id, project.stored_filename):
+        return templates.TemplateResponse(request, "not_found.html", {"message": "원고 파일을 찾을 수 없습니다."},
+                                          status_code=404)
+    return _attachment(file_service.project_upload_dir(project_id) / project.stored_filename,
+                       project.original_filename or "원고.docx",
+                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+@router.get("/projects/{project_id}/manuscript/source.pdf")
+def download_source_pdf(project_id: int, request: Request, db: Session = Depends(get_db)):
+    """원본 PDF 내려받기."""
+    project = project_service.get_project(db, project_id)
+    if project is None or not project.source_pdf_stored or \
+            not (file_service.project_upload_dir(project_id) / project.source_pdf_stored).exists():
+        return templates.TemplateResponse(request, "not_found.html", {"message": "원본 PDF를 찾을 수 없습니다."},
+                                          status_code=404)
+    return _attachment(file_service.project_upload_dir(project_id) / project.source_pdf_stored,
+                       project.source_pdf_filename or "원고.pdf", "application/pdf")
+
+
+@router.post("/projects/{project_id}/manuscript/replace", response_class=HTMLResponse)
+def replace_manuscript(project_id: int, request: Request, manuscript: UploadFile | None = File(None),
+                       db: Session = Depends(get_db)):
+    """수정한 Word(DOCX)로 원고 교체. 지금 원고는 manuscript_backups/ 에 보관."""
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    filename = manuscript.filename if manuscript else None
+    try:
+        project_service.replace_manuscript(db, project, manuscript.file if manuscript else None, filename)
+    except FileValidationError as exc:
+        logger.warning("원고 교체 실패: project=%s, file=%r: %s", project_id, filename, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    except Exception:
+        logger.exception("원고 교체 중 서버 오류: project=%s, file=%r", project_id, filename)
+        return _render_detail(request, project, db=db, error="서버 오류로 원고를 교체하지 못했습니다. (logs/app.log 참고)",
+                              status_code=500)
+    finally:
+        if manuscript:
+            manuscript.file.close()
+    return RedirectResponse(url=f"/projects/{project_id}?replaced=1", status_code=303)
 
 
 @router.post("/projects/{project_id}/manuscript", response_class=HTMLResponse)

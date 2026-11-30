@@ -60,24 +60,21 @@ def load_bible(project_id: int) -> Bible | None:
     return Bible.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
-def save_bible(project_id: int, bible: Bible, backup: bool = False, reason: str = "") -> None:
+def save_bible(project_id: int, bible: Bible) -> None:
     path = _bible_path(project_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if backup and path.exists():
-        bdir = bible_dir(project_id) / "backups"
-        bdir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        shutil.copyfile(path, bdir / f"bible_{stamp}.json")
-        logger.info("인물표 자료 백업: project=%s (%s)", project_id, reason)
     bible.updated_at = datetime.now().isoformat(timespec="seconds")
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(bible.to_dict(), ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 
-def list_backups(project_id: int) -> list[str]:
+def remove_backups(project_id: int) -> None:
+    """다시 생성이 끝나면 백업은 두지 않는다 (예전 버전에서 남은 bible/backups/ 도 정리)."""
     bdir = bible_dir(project_id) / "backups"
-    return sorted((p.name for p in bdir.glob("bible_*.json")), reverse=True) if bdir.exists() else []
+    if bdir.exists():
+        shutil.rmtree(bdir)
+        logger.info("인물표 예전 백업 삭제: project=%s", project_id)
 
 
 def bible_summary(bible: Bible | None) -> dict | None:
@@ -144,7 +141,7 @@ def start_generation(db: Session, project: Project, confirm_overwrite: bool = Fa
     if conv is not None and conv.is_active:
         raise BibleStartError("AI 대본 변환이 진행 중입니다. 변환이 끝난 뒤 생성해 주세요.")
     if load_bible(project.id) is not None and not confirm_overwrite:
-        raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 백업)'에 체크해 주세요.")
+        raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 새 결과로 바뀜)'에 체크해 주세요.")
 
     job = BibleJob(project_id=project.id, seq=job_numbering.next_seq(db, BibleJob, project.id), work=WORK_ALL,
                    status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
@@ -220,7 +217,8 @@ def run_job(job_id: int) -> None:
             logger.info("인물표·장소표 생성 중단: project=%s job=%s", project.id, job.id)
             return
 
-        save_bible(project.id, result.bible, backup=True, reason=f"인물표 생성 #{job.seq} (job={job.id})")
+        save_bible(project.id, result.bible)
+        remove_backups(project.id)
         _store_usage(job, result.usage)
         job.summary = json.dumps(result.stats, ensure_ascii=False)
         job.status = JOB_COMPLETED

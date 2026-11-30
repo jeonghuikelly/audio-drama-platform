@@ -36,6 +36,11 @@ _ADDED_COLUMNS = {
         "book_number": "VARCHAR(20) NOT NULL DEFAULT ''",
         "narrator": "VARCHAR(30) NOT NULL DEFAULT ''",
         "worker": "VARCHAR(30) NOT NULL DEFAULT ''",
+        # PDF 원고 → Word 변환
+        "source_pdf_filename": "VARCHAR(255) NOT NULL DEFAULT ''",
+        "source_pdf_stored": "VARCHAR(255) NOT NULL DEFAULT ''",
+        "source_pdf_pages": "INTEGER NOT NULL DEFAULT 0",
+        "converted_filename": "VARCHAR(255) NOT NULL DEFAULT ''",
     },
     # 작품별 작업 순번 (예전 기록은 서버 시작 시 job_numbering.number_existing_jobs 가 채움)
     # 작업본 번호 work: 작업본을 여러 개 둘 수 있게 되기 전의 기록은 모두 작업본 1

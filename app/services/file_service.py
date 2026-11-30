@@ -1,8 +1,9 @@
-"""원고 DOCX 파일 검증 및 저장."""
+"""원고 파일(DOCX·PDF) 검증 및 저장, PDF → DOCX 변환, 원고 교체 백업."""
 import logging
 import re
 import shutil
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from docx import Document
@@ -19,8 +20,12 @@ class FileValidationError(Exception):
     """사용자에게 보여줄 업로드 오류."""
 
 
-def sanitize_filename(filename: str | None) -> str:
-    """원본 파일명을 검증하고 안전한 형태로 정리한다."""
+_KIND_MESSAGES = {".docx": "DOCX 파일(.docx)만 업로드할 수 있습니다.", ".pdf": "PDF 파일(.pdf)만 업로드할 수 있습니다."}
+
+
+def sanitize_filename(filename: str | None, extensions: set[str] | None = None) -> str:
+    """원본 파일명을 검증하고 안전한 형태로 정리한다. extensions: 허용 확장자 (기본: DOCX)"""
+    extensions = extensions or config.ALLOWED_EXTENSIONS
     if not filename or not filename.strip():
         raise FileValidationError("파일을 선택해 주세요.")
 
@@ -36,8 +41,8 @@ def sanitize_filename(filename: str | None) -> str:
         )
 
     ext = Path(name).suffix.lower()
-    if ext not in config.ALLOWED_EXTENSIONS:
-        raise FileValidationError("DOCX 파일(.docx)만 업로드할 수 있습니다.")
+    if ext not in extensions:
+        raise FileValidationError(_KIND_MESSAGES.get(next(iter(extensions)), "지원하지 않는 파일 형식입니다."))
 
     return name
 
@@ -91,6 +96,68 @@ def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple
         project_id, safe_name, stored_name, written,
     )
     return safe_name, stored_name
+
+
+def save_pdf(project_id: int, file_obj, original_filename: str | None) -> tuple[str, str]:
+    """PDF 원본을 검증한 뒤 작품 폴더의 source/ 에 저장한다. 반환: (정리된 원본 파일명, 'source/{무작위}.pdf')"""
+    safe_name = sanitize_filename(original_filename, {".pdf"})
+    target_dir = project_upload_dir(project_id) / "source"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"source/{uuid.uuid4().hex}.pdf"
+    target_path = project_upload_dir(project_id) / stored_name
+    written = 0
+    try:
+        with target_path.open("wb") as out:
+            while chunk := file_obj.read(1024 * 1024):
+                if written == 0 and not chunk.lstrip()[:5].startswith(b"%PDF-"):
+                    raise FileValidationError("올바른 PDF 파일이 아닙니다.")
+                written += len(chunk)
+                if written > config.MAX_PDF_SIZE_BYTES:
+                    raise FileValidationError(f"PDF 파일 크기는 {config.MAX_PDF_SIZE_MB}MB 이하여야 합니다.")
+                out.write(chunk)
+        if written == 0:
+            raise FileValidationError("빈 파일은 업로드할 수 없습니다.")
+    except Exception:
+        target_path.unlink(missing_ok=True)
+        _remove_dir_if_empty(target_dir)
+        raise
+    logger.info("PDF 원고 저장: project=%s, original=%s, stored=%s, size=%d bytes",
+                project_id, safe_name, stored_name, written)
+    return safe_name, stored_name
+
+
+def convert_pdf(project_id: int, pdf_stored: str):
+    """저장한 PDF 를 Word 로 변환해 원고 자리에 저장한다. 반환: (저장된 DOCX 파일명, 변환 결과)
+
+    변환할 수 없으면 FileValidationError (사용자에게 이유 표시).
+    """
+    from app.services import pdf_converter  # 변환할 때만 불러옴
+
+    stored_name = f"{uuid.uuid4().hex}.docx"
+    target = project_upload_dir(project_id) / stored_name
+    try:
+        result = pdf_converter.convert(project_upload_dir(project_id) / pdf_stored, target)
+    except pdf_converter.PdfConvertError as exc:
+        target.unlink(missing_ok=True)
+        raise FileValidationError(str(exc)) from exc
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return stored_name, result
+
+
+def backup_manuscript(project_id: int, stored_filename: str | None) -> Path | None:
+    """원고를 교체하기 전에 지금 원고를 manuscript_backups/ 로 옮긴다. 반환: 옮긴 위치 (없으면 None)"""
+    if not stored_filename:
+        return None
+    source = project_upload_dir(project_id) / stored_filename
+    if not source.exists():
+        return None
+    backup_dir = project_upload_dir(project_id) / "manuscript_backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    target = backup_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{stored_filename}"
+    source.rename(target)
+    return target
 
 
 def get_file_size(project_id: int, stored_filename: str | None) -> int | None:

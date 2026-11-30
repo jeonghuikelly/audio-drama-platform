@@ -38,6 +38,10 @@ MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 # 허용 확장자
 ALLOWED_EXTENSIONS = {".docx"}
 
+# PDF 원고 (올리면 Word 로 변환해 원고로 씀). 책 PDF 는 DOCX 보다 커서 한도를 따로 둔다.
+MAX_PDF_SIZE_MB = int(os.getenv("MAX_PDF_SIZE_MB", "50"))
+MAX_PDF_SIZE_BYTES = MAX_PDF_SIZE_MB * 1024 * 1024
+
 # 대본 생성: 해설 한 셀의 최대 글자 수 (넘으면 단락 경계에서 다음 행으로 나눔)
 NARRATION_MAX_CHARS = int(os.getenv("NARRATION_MAX_CHARS", "500"))
 

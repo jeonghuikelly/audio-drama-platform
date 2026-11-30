@@ -36,7 +36,6 @@ def bible_page(project_id: int, request: Request, db: Session = Depends(get_db))
         "project": project,
         "summary": bible_service.bible_summary(bible),
         "locked": bool(job and job.is_active),
-        "backups": bible_service.list_backups(project_id)[:10],
     })
 
 

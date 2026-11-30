@@ -2,6 +2,7 @@
 import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -80,19 +81,27 @@ def create_project(
     book_number: str | None = None,
     narrator: str | None = None,
     worker: str | None = None,
+    pdf_obj=None,
+    pdf_filename: str | None = None,
 ) -> Project:
     """작품을 등록한다. 원고 파일이 있으면 함께 저장한다.
 
+    원고는 DOCX 또는 PDF 중 하나. PDF 면 Word(DOCX)로 변환해 원고로 쓰고, 원본 PDF 도 보관한다.
     검증 또는 저장에 실패하면 DB와 파일 모두 원래대로 되돌린다.
     """
     title, description = validate_project_input(title, description)
     project_type = validate_type(project_type)
     book_number, narrator, worker = validate_audiobook_meta(book_number, narrator, worker)
     has_file = bool(original_filename and original_filename.strip())
+    has_pdf = bool(pdf_filename and pdf_filename.strip())
+    if has_file and has_pdf:
+        raise ProjectValidationError("원고는 DOCX 또는 PDF 중 하나만 올려 주세요.")
 
     # 파일 검증을 먼저 해서, 확장자가 틀린 경우 DB에 아무것도 남기지 않는다.
     if has_file:
         file_service.sanitize_filename(original_filename)
+    if has_pdf:
+        file_service.sanitize_filename(pdf_filename, {".pdf"})
 
     project = Project(title=title, description=description, status=STATUS_REGISTERED, project_type=project_type,
                       book_number=book_number, narrator=narrator, worker=worker)
@@ -105,6 +114,8 @@ def create_project(
             project.original_filename = safe_name
             project.stored_filename = stored_name
             project.status = STATUS_UPLOADED
+        if has_pdf:
+            _attach_pdf(project, pdf_obj, pdf_filename)
         db.commit()
     except Exception:
         db.rollback()
@@ -148,6 +159,55 @@ def update_project(db: Session, project: Project, title: str | None, description
         raise
     db.refresh(project)
     logger.info("작품 정보 수정: id=%s, title=%r → %r", project.id, old_title, project.title)
+    return project
+
+
+def _attach_pdf(project: Project, pdf_obj, pdf_filename: str | None) -> None:
+    """PDF 를 저장하고 Word 로 변환해 원고로 쓴다. (commit 은 부르는 쪽에서)"""
+    pdf_name, pdf_stored = file_service.save_pdf(project.id, pdf_obj, pdf_filename)
+    docx_stored, result = file_service.convert_pdf(project.id, pdf_stored)
+    project.source_pdf_filename = pdf_name
+    project.source_pdf_stored = pdf_stored
+    project.source_pdf_pages = result.pages
+    project.converted_filename = docx_stored
+    project.original_filename = f"{Path(pdf_name).stem}.docx"  # 변환한 Word 를 내려받을 때 쓰는 이름
+    project.stored_filename = docx_stored
+    project.status = STATUS_UPLOADED
+    logger.info("PDF 원고 변환: project=%s, %s → %s (%s쪽, 문단 %s개)", project.id, pdf_name,
+                project.original_filename, result.pages, result.paragraphs)
+
+
+def replace_manuscript(db: Session, project: Project, file_obj, original_filename: str | None) -> Project:
+    """원고를 수정한 DOCX 로 교체한다. (예: PDF 에서 변환한 Word 를 내려받아 고친 뒤 다시 올림)
+
+    - 지금 원고는 manuscript_backups/ 로 옮겨 보관한다.
+    - AI 변환·인물표 생성이 진행 중이면 교체하지 않는다. (그 작업이 지금 원고를 읽는 중)
+    - 오디오북은 다음에 상세 화면을 열 때 새 원고로 대본을 다시 만든다. (이전 대본은 백업)
+    """
+    if not project.stored_filename:
+        raise file_service.FileValidationError("교체할 원고가 없습니다. 원고 업로드를 이용해 주세요.")
+    if has_active_job(db, project.id):
+        raise file_service.FileValidationError("AI 작업이 진행 중이라 원고를 교체할 수 없습니다. 작업이 끝난 뒤 다시 시도해 주세요.")
+    safe_name, stored_name = file_service.save_docx(project.id, file_obj, original_filename)
+    old_name = project.stored_filename
+    try:
+        backup = file_service.backup_manuscript(project.id, old_name)
+    except OSError as exc:
+        (file_service.project_upload_dir(project.id) / stored_name).unlink(missing_ok=True)
+        raise file_service.FileValidationError(
+            "지금 원고 파일이 다른 프로그램에서 열려 있어 교체하지 못했습니다. 닫은 뒤 다시 시도해 주세요.") from exc
+    try:
+        project.original_filename = safe_name
+        project.stored_filename = stored_name
+        db.commit()
+    except Exception:
+        db.rollback()
+        (file_service.project_upload_dir(project.id) / stored_name).unlink(missing_ok=True)
+        if backup is not None:
+            backup.rename(file_service.project_upload_dir(project.id) / old_name)
+        raise
+    db.refresh(project)
+    logger.info("원고 교체: id=%s, %s → %s (이전 원고 백업: %s)", project.id, old_name, safe_name, backup)
     return project
 
 

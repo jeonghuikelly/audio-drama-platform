@@ -49,9 +49,10 @@
 | — | **변환 진행 상태**: 진행률(행 단위, 구간 안에서도 움직임)·경과·남은 예상 시간, 2초마다 갱신 | `95322c9` |
 | — | **화면 용어 통일**·기록 삭제 후 번호 규칙·**인물표 작품 단위** | `725923e` |
 | — | **인물표 생성 진행 상태**: 변환과 같은 진행률·경과·남은 예상 시간 (화별 수집은 글자 수, 전체 정리는 화 수 기준) | `9d4bc93`·`2a51700` |
-| — | 지침서 현행화, 쓰지 않는 값 정리 | (이번) |
+| — | 지침서 현행화, 쓰지 않는 값 정리 | `9fa1b5f` |
+| — | **PDF 원고 → Word 변환**: 신규 등록에서 PDF 를 올리면 Word 로 변환해 원고로 사용, 변환된 Word 내려받기, 수정한 Word 로 **원고 교체** | (이번) |
 
-- 테스트: pytest **175개 통과**
+- 테스트: pytest **186개 통과**
 - 오디오북 샘플 "당신이 옳다"(11~57쪽): 문장 나누기 **92.0%**·글자까지 87.6% 일치 (5.9)
 - 현재 AI 설정: **`AI_PROVIDER=claude-api`** (Anthropic Claude API, 토큰 과금 — 2026-11-20 전환) + **`CLAUDE_MODEL=claude-sonnet-5-5`**, **`SPEAKER_CONFIDENCE_THRESHOLD=0.85`** (2026-11-19 전환) — 모델·기준은 비교 결과에 따라 선택 (7.5, 7.5.1)
   - 그 전에는 `claude-cli`(Claude Code CLI, Pro 요금제). 되돌리려면 `.env` 의 `AI_PROVIDER` 만 바꾸고 서버 재시작
@@ -119,7 +120,7 @@
 |---|---|
 | OS | Ubuntu 26.04 (WSL2) — 지시서의 22.04와 다르지만 문제 없음. Windows·macOS 도 실행 스크립트로 지원 |
 | Python | 3.10 이상 (개발: 3.14, 가상환경 `.venv`) |
-| 주요 라이브러리 | FastAPI, Uvicorn, Jinja2, SQLAlchemy, python-docx, openpyxl, python-dotenv, anthropic, google-genai, openai |
+| 주요 라이브러리 | FastAPI, Uvicorn, Jinja2, SQLAlchemy, python-docx, openpyxl, pdfplumber(PDF 읽기), python-dotenv, anthropic, google-genai, openai (테스트: pytest, httpx, reportlab) |
 | AI 연동 | **Anthropic Claude API (현재)** — Claude Code CLI·Gemini·ChatGPT 로 전환 가능 (7.3) |
 
 ### 3.2 설치 (소스만 받아서 어느 PC에서나)
@@ -226,7 +227,24 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 
 - 대시보드 → **[신규 작품 등록]** → 작품명(필수, 100자 이하), 설명(2000자 이하), 원고 DOCX(선택)
 - 원고 규칙: `.docx` 만, 최대 20MB, 실제로 열리는 DOCX인지 확인, 파일명의 경로·특수문자 제거
-- 원고 없이 등록한 작품은 상세 화면에서 원고를 추가할 수 있다. (이미 원고가 있으면 덮어쓰지 않음)
+- 원고 없이 등록한 작품은 상세 화면에서 원고(DOCX)를 추가할 수 있다. (이미 원고가 있으면 덮어쓰지 않음 → 바꾸려면 [원고 교체])
+- **원고 파일 (PDF)** (작품 설명 다음 칸): PDF 를 올리면 **Word(DOCX)로 변환해 원고로 쓴다.** 원본 PDF 도 보관한다.
+  - PDF 와 DOCX 중 **하나만** 올린다. (둘 다 고르면 화면과 서버에서 막음) 최대 `MAX_PDF_SIZE_MB`(기본 50MB)
+  - 변환 방식: 글자·문단 중심 (`pdf_converter.py`, pdfplumber). 그림·표·글꼴 모양은 옮기지 않는다.
+    - PDF 한 쪽 = Word 구역 하나, 인쇄된 줄 = 문단 안의 줄바꿈 (지금까지 쓰던 'PDF 를 Word 로 바꾼 원고'와 같은 형태 → 오디오북 원고 정리가 그대로 동작)
+    - 문단 나누기: 첫 줄 들여쓰기 / 줄 간격이 크게 벌어짐 / 앞 줄이 오른쪽 끝까지 차지 않음 / 글자 크기가 바뀜
+    - 본문보다 1.5배 이상 큰 글자는 `Heading 1`, 1.12배 이상은 `Heading 2`
+    - 쪽 위·아래 8% 여백의 쪽 번호, 여러 쪽(20% 이상, 최소 3쪽)에 반복되는 머리말·꼬리말은 뺀다
+    - 쪽을 넘어가며 끊긴 문단은 그대로 두 문단 (오디오북 원고 정리가 이어 붙임)
+  - 변환할 수 없는 PDF: 스캔 이미지(글자 없음, 문자 인식은 안 함), 암호가 걸린 PDF, 손상된 파일 → 등록하지 않고 이유를 알려 준다.
+  - 변환 시간: 98쪽 시험 PDF 약 2초 (글꼴·그림이 많은 실제 책은 더 걸릴 수 있음). 변환하는 동안 등록 버튼에 '변환하는 중…' 표시
+- 상세 화면 "원고 파일"
+  - PDF 로 올렸으면 `PDF에서 변환` 표시, 원본 PDF 이름(누르면 내려받기)·쪽 수
+  - **[변환된 Word 다운로드]** (DOCX 로 올렸거나 교체했으면 [원고 Word 다운로드]) — 파일 이름은 `{PDF 이름}.docx`
+  - **[원고 교체]**: Word 에서 고친 DOCX 를 올리면 **바로 그 수정본이 원고가 된다.** 지금 원고는 `manuscript_backups/{날짜시각}-{저장 이름}` 으로 보관, 표시는 `수정본으로 교체됨`
+    - 오디오드라마: 이미 만든 작업본은 그대로, 이후 원고 분석·AI 변환·인물표는 새 원고를 쓴다
+    - 오디오북: 다음에 상세 화면을 열 때 새 원고로 대본을 다시 만든다 (이전 대본·수정본 반영 내용은 `audiobook/backup/`)
+    - AI 변환·인물표 생성이 진행 중이면 교체하지 않는다
 - 상세 화면 → **[작품 정보 수정]** 에서 작품명·설명 수정
 
 - 등록 화면에서 **작품 유형**을 고른다. 기본은 오디오드라마이고, 기존 작품도 모두 오디오드라마로 처리된다.
@@ -369,7 +387,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
   - 인용 칸은 빈 줄로 항목 구분, "타 캐릭터가 묘사하는" 칸은 `말한 배역: 인용` 형식
   - 구역: 비우면 본편, 외전은 `외전 1` 처럼
 - **[XLSX 다운로드]**: 템플릿(인물표·장소표) + "줄거리 및 관계도" 시트 → `{작품명} 1차 인물표&장소표_{YYMMDD}.xlsx`
-- 이미 있으면 "다시 생성"에 체크해야 하며, 현재 내용은 `bible/backups/` 에 자동 백업
+- 이미 있으면 "다시 생성"에 체크해야 하며, 생성이 끝나면 현재 내용은 새 결과로 바뀐다 (백업 없음, 예전 `bible/backups/` 도 삭제). 실패·중단 시에는 현재 내용 그대로
 - AI 대본 변환과 동시에 실행할 수 없다 (서로 막음)
 
 ### 5.8 전체 검토 목록 / 배역 목록
@@ -652,7 +670,8 @@ audio-drama-platform/
 │   │   ├── bible.py            # 인물표 화면, 저장 API, 생성·중단·진행 상태, 다운로드
 │   │   └── audiobook.py        # 오디오북 대본·파일 나누기·수정본 업로드·백업
 │   ├── services/
-│   │   ├── file_service.py     # DOCX 검증·저장
+│   │   ├── file_service.py     # DOCX·PDF 검증·저장, PDF 변환 연결, 원고 교체 백업, 작품 폴더 삭제
+│   │   ├── pdf_converter.py    # PDF → Word(DOCX) 변환 (글자·문단 중심, 쪽 = 구역, 머리말·쪽 번호 제외)
 │   │   ├── project_service.py  # 작품 입력 검증·생성·수정·선택 삭제
 │   │   ├── docx_parser.py      # 원고 분석 (목차, 화 분할, 서식 코드)
 │   │   ├── text_cleaner.py     # 따옴표 정제, 해설/대사/속마음 분리
@@ -694,14 +713,15 @@ audio-drama-platform/
 
 ```
 data/uploads/{작품ID}/
-├── {무작위}.docx              # 원고
+├── {무작위}.docx              # 원고 (PDF 로 올렸으면 변환한 Word)
+├── source/{무작위}.pdf        # PDF 로 올린 원본
+├── manuscript_backups/        # [원고 교체] 직전 원고 ({날짜시각}-{저장 이름}.docx)
 ├── conversion/
 │   ├── cache/{해시}.json      # AI 구간별 결과 (재실행 시 재사용)
 │   └── job{N}.json            # 변환 작업별 AI 원본 결과 (정확도 측정용, N = DB 작업 id — 화면의 '변환 #' 순번과 다름)
 ├── bible/
 │   ├── bible.json             # 인물표·장소표·줄거리/관계도
-│   ├── cache/                 # 생성 단계별 AI 결과
-│   └── backups/               # 다시 생성 직전 백업
+│   └── cache/                 # 생성 단계별 AI 결과
 ├── script/                    # 작업본 1 (예전부터 쓰던 위치 그대로)
 │   ├── working.json           # ★ 작업본
 │   ├── versions/v{N}.json     # 버전 백업
@@ -735,6 +755,7 @@ data/uploads/{작품ID}/
 - 다섯 번째: 진행률·남은 시간 계산용 — `conversion_jobs.total_lines / done_lines / chunk_lines / chunk_started_at / ai_lines / ai_seconds`,
   `bible_jobs.collect_total / collect_done / merge_units / step_kind / step_units / step_started_at / ai_collect_units / ai_collect_seconds / ai_merge_units / ai_merge_seconds`
   (예전 기록은 0 → 속도 계산에서 빠짐)
+- 여섯 번째: `projects.source_pdf_filename / source_pdf_stored / source_pdf_pages / converted_filename` (PDF 원고 → Word 변환, 기존 작품은 빈 값)
   - 열만으로 안 되는 정리(예전 기록에 순번 붙이기, 버전 메모 고치기)는 `app/services/job_numbering.py` 가 서버 시작 시 한 번 한다.
     바꾸기 전에 DB 를 `data/app-backup-{날짜시각}.db` 로 복사해 둔다. (Git 제외)
 - 열 이름 변경·삭제는 이 방식으로 할 수 없으므로 따로 계획한다.
@@ -752,7 +773,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 - 임시 폴더를 사용하므로 실제 `data/` 에 영향 없음
 - AI 호출은 모두 가짜 응답 → 비용 없음 (공급자 SDK 도 가짜로 바꿔 끼움)
 - **실제 `.env` 의 AI 설정·키를 읽지 않도록** 테스트 환경을 고정 (`tests/conftest.py`)
-- 현재 175개 (샘플이 없는 PC에서는 4개 건너뜀)
+- 현재 186개 (샘플이 없는 PC에서는 4개 건너뜀)
 - `docs/samples/` 가 있으면 샘플 원고 기준 테스트도 실행(화 11개, `***` 47개, 속마음 수 등), 없으면 건너뜀
 - 커밋 전 반드시 전체 통과 확인
 
@@ -818,6 +839,9 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | "AI 변환이 진행 중일 때는 저장할 수 없습니다" | 결과 충돌 방지 | 변환 완료·중단 후 저장 |
 | 업로드 시 "대본 양식이 아닙니다" | 머리글 행이 바뀜 | 다운로드한 양식 그대로 수정 |
 | 실수로 덮어씀 | — | 검증 화면 "버전" → 이전 버전 [되돌리기] |
+| PDF 등록 시 "글자를 찾지 못했습니다" | 스캔한 이미지로 된 PDF (문자 인식 안 함) | 글자를 선택·복사할 수 있는 PDF 를 쓰거나, 다른 프로그램으로 문자 인식(OCR) 후 DOCX 로 올림 |
+| PDF 등록 시 "암호가 걸린 PDF" | 열기·복사 암호 | 암호를 해제한 PDF 를 올림 |
+| 변환된 Word 의 문단·제목이 원본과 다름 | 글자 위치로 추정해서 나눔 | Word 에서 고친 뒤 [원고 교체] |
 | 작품 삭제 시 "삭제하지 못했습니다" | 원고 등 작품 파일이 다른 프로그램(Word·탐색기 미리보기)에서 열려 있음 | 파일을 닫고 다시 삭제. 실패한 작품은 그대로 남아 있음 |
 | 작품 삭제 시 "진행 중인 작품 …개는 삭제하지 않았습니다" | AI 변환·인물표 생성 중 | 작업이 끝나거나 [중단] 후 다시 삭제 |
 | `data/app-backup-….db` 파일이 생김 | 작업 번호를 작품별 순번으로 바꾸기 전 자동 백업 (처음 한 번) | 작품 상세 화면의 번호가 맞는지 확인한 뒤에는 지워도 된다 |
@@ -860,9 +884,12 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | 변환 기록 삭제 = 목록·결과 파일 삭제, DB 행은 '삭제됨'으로 남김 | 속도(남은 시간) 계산용 기록 보존. 번호는 남은 마지막 번호 + 1 로 다시 쓴다 (작업본·메모가 함께 지워지므로 안전) |
 | 변환 기록 삭제 시 결과가 들어간 작업본도 통째로 삭제 (같은 작업본의 다른 기록 포함) | 변환과 작업본이 항상 묶인 구조 유지 — 기록 없는 작업본·작업본 없는 기록이 생기지 않게 |
 | 업로드는 미리보기 후 적용 | 잘못된 파일로 덮어쓰기 방지 |
+| PDF 원고는 글자·문단 중심으로 Word 변환 (pdfplumber), 변환본을 바로 원고로 | 앱은 원고의 글자만 씀. 기존 'PDF→Word 원고'와 같은 형태라 원고 분석·오디오북 정리가 그대로 동작. pdf2docx(PyMuPDF)는 AGPL 이고 표·글상자로 쪼개질 수 있음 (사용자 선택) |
+| 수정한 Word 로 원고 교체 = 바로 반영 + 이전 원고 백업 | 변환본을 Word 에서 고쳐 다시 올리는 흐름 (사용자 요청). 미리보기 없이 바로 바꾸되 되돌릴 수 있게 백업 |
 | 엑셀 업로드 시 화자 확인은 `?` 로만 판단 | 노란 칸에 이름을 채우면 확인 완료로 보는 게 자연스러움 |
 | 화 첫 장면 미상 장소는 빈칸 | 샘플 방식 |
 | 인물표는 화별 수집 → 전체 정리 2단계 | 1권 전체를 한 번에 보내면 요금제 한도에 걸리기 쉬움, 화별 캐시로 이어서 진행 |
+| 인물표 다시 생성이 끝나면 백업을 두지 않음 (예전 `bible/backups/` 도 삭제) | 백업본 불필요 (사용자 결정). 실패·중단 시에는 `bible.json` 을 건드리지 않음 |
 | 인물표 인용은 원고 대조 후 남김 | AI가 지어낸 인용 방지 |
 | 인물표는 대본에서 대사가 있는 배역만 | 가이드 1.2 + TTS 목소리 연결 시 배역명 일치 필요 |
 | 관계도는 표 형식 (그림은 추후) | 단순한 구조 우선 |
