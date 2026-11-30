@@ -21,7 +21,6 @@ from app.services import (
     ai_job,
     bible_generator,
     bible_xlsx,
-    conversion_service,
     file_service,
     job_numbering,
     llm,
@@ -125,12 +124,8 @@ def start_generation(db: Session, project: Project, confirm_overwrite: bool = Fa
     if not script_store.list_works(project.id):
         raise BibleStartError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
     script_service.analyze(project)  # 원고가 없으면 ManuscriptParseError
-    active = ai_job.latest(db, KIND, project.id)
-    if active is not None and active.is_active:
-        raise BibleStartError("이미 인물표·장소표를 생성하는 중입니다.")
-    conv = ai_job.latest(db, conversion_service.KIND, project.id)
-    if conv is not None and conv.is_active:
-        raise BibleStartError("AI 대본 변환이 진행 중입니다. 변환이 끝난 뒤 생성해 주세요.")
+    if reason := ai_job.blocking(db, project.id, "bible_start"):
+        raise BibleStartError(reason)
     if load_bible(project.id) is not None and not confirm_overwrite:
         raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 새 결과로 바뀜)'에 체크해 주세요.")
 

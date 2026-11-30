@@ -9,7 +9,18 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
-from app.services import ai_job, llm, conversion_service, file_service, project_service, script_service, script_store, work_binding
+from app.services import (
+    ai_job,
+    audiobook_service,
+    bible_service,
+    conversion_service,
+    file_service,
+    llm,
+    project_service,
+    script_service,
+    script_store,
+    work_binding,
+)
 from app.services.conversion_service import ConversionStartError
 from app.services.docx_parser import ManuscriptParseError
 from app.services.file_service import FileValidationError
@@ -42,8 +53,10 @@ templates.env.filters["filesize"] = _format_size
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
     projects = project_service.list_projects(db)
+    statuses = {p.id: project_service.status(db, p) for p in projects}  # 작품 상태 (계산값)
     return templates.TemplateResponse(request, "dashboard.html",
-                                      {"projects": projects, "notice": _delete_notice(request)})
+                                      {"projects": projects, "statuses": statuses,
+                                       "status_label": project_service.status_label, "notice": _delete_notice(request)})
 
 
 def _delete_notice(request: Request) -> dict:
@@ -162,6 +175,7 @@ def _render_detail(
     db: Session | None = None,
 ):
     analysis, analysis_error = _analyze_safely(project)
+    status = project_service.status(db, project) if db is not None else None
     job = None
     works, jobs = [], []
     bindings = work_binding.Bindings()
@@ -172,7 +186,6 @@ def _render_detail(
         jobs = [{"job": j, "stats": ai_job.summary(j),
                  "can_apply": conversion_service.has_result(project.id, j)}
                 for j in conversion_service.list_jobs(db, project.id)]
-    from app.services import audiobook_service, bible_service  # 순환 import 방지
     audiobook = None
     audiobook_error = None
     if project.is_audiobook and file_service.file_exists(project.id, project.stored_filename):
@@ -207,7 +220,9 @@ def _render_detail(
             "edit_form": edit_form or {"title": project.title, "description": project.description,
                                        "project_type": project.project_type, "book_number": project.book_number,
                                        "narrator": project.narrator, "worker": project.worker},
-            "type_locked": _type_locked(project, db),
+            "type_locked": db is not None and project_service.type_locked(db, project),
+            "status": status,  # 작품 상태 (계산값): project_service.status
+            "status_label": project_service.status_label,
             "audiobook": audiobook,
             "audiobook_error": audiobook_error,
             "job": job,
@@ -269,14 +284,6 @@ def _conversion_notices(request: Request) -> list[tuple[str, str]]:
     if q.get("jobs_none") == "1":
         notices.append(("error", "변환 기록을 선택해 주세요."))
     return notices
-
-
-def _type_locked(project, db: Session | None) -> bool:
-    """대본 작업을 이미 시작했으면 유형을 바꿀 수 없다."""
-    from app.services import audiobook_service
-    if audiobook_service.book_path(project.id).exists() or script_store.list_works(project.id):
-        return True
-    return db is not None and ai_job.latest(db, conversion_service.KIND, project.id) is not None
 
 
 @router.post("/projects/{project_id}/convert", response_class=HTMLResponse)
@@ -422,8 +429,7 @@ def edit_project(
             "narrator": narrator if narrator is not None else project.narrator,
             "worker": worker if worker is not None else project.worker}
     try:
-        project_service.update_project(db, project, title, description, project_type, book_number, narrator, worker,
-                                       type_locked=_type_locked(project, db))
+        project_service.update_project(db, project, title, description, project_type, book_number, narrator, worker)
     except ProjectValidationError as exc:
         logger.warning("작품 정보 수정 실패 (입력 오류): project=%s: %s", project_id, exc)
         db.refresh(project)

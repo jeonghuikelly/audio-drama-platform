@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models.conversion import ConversionJob
-from app.models.project import STATUS_CONVERTED, STATUS_UPLOADED, Project
+from app.models.project import Project
 from app.models.script import Script
 from app.models.script_version import SOURCE_AI, ScriptVersion
 from app.models.work_binding import WorkBinding
@@ -202,9 +202,9 @@ def delete(db: Session, project: Project, seqs: list[int]) -> JobDeleteResult:
             f"진행 중인 변환 {seq_label(blocking)} 이(가) 함께 지울 작업본({', '.join(map(str, sorted(works)))})을 쓰고 있어 "
             "삭제하지 않았습니다. 변환이 끝나거나 중단된 뒤 다시 시도해 주세요."
         )
-    from app.services import bible_service  # 순환 import 방지 (bible_service → conversion_service → 이 module)
-    bible_job = ai_job.latest(db, bible_service.KIND, project.id)
-    if bible_job is not None and bible_job.is_active and works and (bible_job.work == 0 or bible_job.work in works):
+    bible_busy = any(kind.thread == "bible" and (job.work == 0 or job.work in works)
+                     for kind, job in ai_job.active_jobs(db, project.id))
+    if works and bible_busy:  # 인물표 생성은 작품 전체 대본(0) 또는 예전 기록의 작업본 하나를 읽는 중
         raise WorkBindingError(
             "인물표·장소표를 생성하는 중이라 작업본을 삭제하지 않았습니다. 생성이 끝난 뒤 다시 시도해 주세요."
         )
@@ -277,8 +277,6 @@ def _remove(db: Session, project: Project, works: set[int], jobs: list[Conversio
                 result_files.append(file_service.conversion_dir(project.id) / job.result_filename)
                 job.result_filename = None
             job.deleted = True  # 행은 남김 (속도 계산용). 번호는 남은 마지막 번호 + 1 로 다시 쓴다
-        if not script_store.list_works(project.id) and project.status == STATUS_CONVERTED:
-            project.status = STATUS_UPLOADED
         db.commit()
     except Exception:
         db.rollback()

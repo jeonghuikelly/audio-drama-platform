@@ -9,10 +9,20 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.models.bible_job import BibleJob
-from app.models.conversion import JOB_CANCELLING, JOB_QUEUED, JOB_RUNNING, ConversionJob
-from app.models.project import STATUS_REGISTERED, STATUS_UPLOADED, TYPE_LABELS, TYPE_DRAMA, Project
+from app.models.conversion import JOB_FAILED, ConversionJob
+from app.models.project import (
+    STATUS_CONVERT_FAILED,
+    STATUS_CONVERTED,
+    STATUS_CONVERTING,
+    STATUS_LABELS,
+    STATUS_REGISTERED,
+    STATUS_UPLOADED,
+    TYPE_DRAMA,
+    TYPE_LABELS,
+    Project,
+)
 from app.models.script_version import ScriptVersion
-from app.services import file_service, work_binding
+from app.services import ai_job, audiobook_service, file_service, script_store, work_binding
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +113,7 @@ def create_project(
     if has_pdf:
         file_service.sanitize_filename(pdf_filename, {".pdf"})
 
-    project = Project(title=title, description=description, status=STATUS_REGISTERED, project_type=project_type,
+    project = Project(title=title, description=description, project_type=project_type,
                       book_number=book_number, narrator=narrator, worker=worker)
     db.add(project)
     db.flush()  # project.id를 얻기 위해 (아직 commit 전)
@@ -113,7 +123,6 @@ def create_project(
             safe_name, stored_name = file_service.save_docx(project.id, file_obj, original_filename)
             project.original_filename = safe_name
             project.stored_filename = stored_name
-            project.status = STATUS_UPLOADED
         if has_pdf:
             _attach_pdf(project, pdf_obj, pdf_filename)
         db.commit()
@@ -123,23 +132,22 @@ def create_project(
         raise
 
     db.refresh(project)
-    logger.info("작품 등록: id=%s, title=%s, type=%s, status=%s", project.id, project.title,
-                project.project_type, project.status)
+    logger.info("작품 등록: id=%s, title=%s, type=%s, 원고=%s", project.id, project.title,
+                project.project_type, project.original_filename or "-")
     return project
 
 
 def update_project(db: Session, project: Project, title: str | None, description: str | None,
                    project_type: str | None = None, book_number: str | None = None,
-                   narrator: str | None = None, worker: str | None = None,
-                   type_locked: bool = False) -> Project:
+                   narrator: str | None = None, worker: str | None = None) -> Project:
     """작품명/작품 설명(+ 유형, 오디오북 정보) 수정. (원고 파일은 수정 대상 아님)
 
-    type_locked: 이미 대본 작업을 시작한 작품이면 유형을 바꿀 수 없다.
+    이미 대본 작업을 시작한 작품(type_locked)이면 유형을 바꿀 수 없다.
     """
     title, description = validate_project_input(title, description)
     if project_type is not None:
         project_type = validate_type(project_type)
-        if project_type != project.project_type and type_locked:
+        if project_type != project.project_type and type_locked(db, project):
             raise ProjectValidationError("이미 대본 작업을 시작한 작품은 유형을 바꿀 수 없습니다.")
     if book_number is not None or narrator is not None or worker is not None:
         book_number, narrator, worker = validate_audiobook_meta(
@@ -172,7 +180,6 @@ def _attach_pdf(project: Project, pdf_obj, pdf_filename: str | None) -> None:
     project.converted_filename = docx_stored
     project.original_filename = f"{Path(pdf_name).stem}.docx"  # 변환한 Word 를 내려받을 때 쓰는 이름
     project.stored_filename = docx_stored
-    project.status = STATUS_UPLOADED
     logger.info("PDF 원고 변환: project=%s, %s → %s (%s쪽, 문단 %s개)", project.id, pdf_name,
                 project.original_filename, result.pages, result.paragraphs)
 
@@ -186,8 +193,8 @@ def replace_manuscript(db: Session, project: Project, file_obj, original_filenam
     """
     if not project.stored_filename:
         raise file_service.FileValidationError("교체할 원고가 없습니다. 원고 업로드를 이용해 주세요.")
-    if has_active_job(db, project.id):
-        raise file_service.FileValidationError("AI 작업이 진행 중이라 원고를 교체할 수 없습니다. 작업이 끝난 뒤 다시 시도해 주세요.")
+    if reason := ai_job.blocking(db, project.id, "manuscript_replace"):
+        raise file_service.FileValidationError(reason)
     safe_name, stored_name = file_service.save_docx(project.id, file_obj, original_filename)
     old_name = project.stored_filename
     try:
@@ -223,7 +230,6 @@ def attach_manuscript(db: Session, project: Project, file_obj, original_filename
     try:
         project.original_filename = safe_name
         project.stored_filename = stored_name
-        project.status = STATUS_UPLOADED
         db.commit()
     except Exception:
         db.rollback()
@@ -235,9 +241,40 @@ def attach_manuscript(db: Session, project: Project, file_obj, original_filename
     return project
 
 
+# ---------------------------------------------------------------- 작품 상태 (저장하지 않고 계산)
+
+
+def status(db: Session, project: Project) -> str:
+    """작품 상태: 원고·진행 중인 변환·작업본·마지막 변환에서 계산한다. (projects.status 열은 더 쓰지 않음)
+
+    원고 없음 → 등록됨 / 변환 진행 중 → AI 변환 중 / 작업본 있음 → AI 대본 완료
+    / 작업본 없고 마지막 변환이 실패 → AI 변환 실패 / 그 밖 → 원고 업로드 완료
+    """
+    if not project.stored_filename:
+        return STATUS_REGISTERED
+    if any(kind.thread == "convert" for kind, _ in ai_job.active_jobs(db, project.id)):
+        return STATUS_CONVERTING
+    if script_store.list_works(project.id):
+        return STATUS_CONVERTED
+    last = ai_job.latest(db, ai_job.kind("convert"), project.id)
+    if last is not None and last.status == JOB_FAILED:
+        return STATUS_CONVERT_FAILED
+    return STATUS_UPLOADED
+
+
+def status_label(code: str) -> str:
+    return STATUS_LABELS.get(code, code)
+
+
+def type_locked(db: Session, project: Project) -> bool:
+    """대본 작업을 이미 시작했으면 작품 유형(오디오드라마/오디오북)을 바꿀 수 없다."""
+    if audiobook_service.book_path(project.id).exists() or script_store.list_works(project.id):
+        return True
+    return ai_job.latest(db, ai_job.kind("convert"), project.id) is not None
+
+
 # ---------------------------------------------------------------- 작품 삭제
 
-_ACTIVE_JOB = (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
 
 
 @dataclass
@@ -246,15 +283,6 @@ class DeleteResult:
     busy: list[str] = field(default_factory=list)  # AI 작업 중이라 남긴 작품명
     failed: list[str] = field(default_factory=list)  # 파일을 옮기지 못해 남긴 작품명
     missing: int = 0  # 이미 없는 작품 수
-
-
-def has_active_job(db: Session, project_id: int) -> bool:
-    """AI 변환 또는 인물표 생성이 진행 중인지 (백그라운드 작업이 폴더와 DB 에 쓰는 중)."""
-    for model in (ConversionJob, BibleJob):
-        found = db.scalar(select(model.id).where(model.project_id == project_id, model.status.in_(_ACTIVE_JOB)))
-        if found is not None:
-            return True
-    return False
 
 
 def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
@@ -271,7 +299,7 @@ def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
             result.missing += 1
             continue
         title = project.title
-        if has_active_job(db, project_id):
+        if ai_job.blocking(db, project_id, "project_delete"):
             result.busy.append(title)
             continue
         # 1) 폴더를 한 번에 옮긴다. 실패하면 아무것도 바뀌지 않는다.

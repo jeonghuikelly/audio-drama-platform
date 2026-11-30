@@ -5,7 +5,7 @@
   변환: conversion_service.KIND / 인물표 생성: bible_service.KIND
 
 바깥에서 쓰는 것: Kind · Phase · Context, launch(run), latest, request_cancel, progress, recover_interrupted, summary,
-format_duration
+format_duration, 그리고 잠금 규칙표 blocking · active_jobs
 """
 import json
 import logging
@@ -18,11 +18,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models.conversion import JOB_CANCELLING, JOB_FAILED, JOB_QUEUED, JOB_RUNNING
+from app.models.conversion import ACTIVE_STATUSES, JOB_CANCELLING, JOB_FAILED, JOB_RUNNING
 
 logger = logging.getLogger(__name__)
 
-_ACTIVE = (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
 _HISTORY_LIMIT = 10  # 지난 기록에서 속도를 구할 때 보는 최근 기록 수
 
 
@@ -59,7 +58,6 @@ class Kind:
     phases: tuple[Phase, ...]
     step: tuple[str | None, str, str]  # 진행 중인 단계: (단계 열 — 하나뿐이면 None, 단위 수 열, 시작 시각 열)
     first_unit: str  # 기본 속도 안내 (조사까지): "첫 구간이" / "첫 화가"
-    on_failed: Callable | None = None  # 실패로 기록한 뒤 할 일: on_failed(db, job)
 
     def __post_init__(self) -> None:
         KINDS.append(self)
@@ -133,8 +131,6 @@ def _mark_failed(db: Session, kind: Kind, job_id: int, message: str) -> None:
     job.status = JOB_FAILED
     job.error = message
     job.finished_at = datetime.now()
-    if kind.on_failed is not None:
-        kind.on_failed(db, job)
     db.commit()
 
 
@@ -143,7 +139,7 @@ def recover_interrupted() -> None:
     db = SessionLocal()
     try:
         for kind in KINDS:
-            for job in db.scalars(select(kind.model).where(kind.model.status.in_(_ACTIVE))).all():
+            for job in db.scalars(select(kind.model).where(kind.model.status.in_(ACTIVE_STATUSES))).all():
                 logger.warning("중단된 AI %s 작업 정리: %s job=%s", kind.noun, kind.thread, job.id)
                 _mark_failed(db, kind, job.id, kind.interrupted_message)
     finally:
@@ -151,6 +147,11 @@ def recover_interrupted() -> None:
 
 
 # ---------------------------------------------------------------- 조회·중단
+
+
+def kind(name: str) -> Kind:
+    """등록된 작업 종류 (Kind.thread 이름: "convert" / "bible")."""
+    return next(k for k in KINDS if k.thread == name)
 
 
 def latest(db: Session, kind: Kind, project_id: int):
@@ -181,6 +182,56 @@ def summary(job) -> dict:
         return json.loads(job.summary)
     except json.JSONDecodeError:
         return {}
+
+
+# ---------------------------------------------------------------- 잠금 규칙표
+# 행동 → {작업 종류(Kind.thread): (범위, 막을 때 문구)}. 표에 없는 종류는 그 행동을 막지 않는다.
+#   PROJECT: 이 작품에 그 종류의 진행 중인 작업이 하나라도 있으면 막음
+#   WORK: 그 작업본(work)에 결과를 넣는 중인 작업이 있을 때만 막음 (다른 작업본은 그대로 편집 가능)
+# 변환 기록 삭제는 함께 지울 작업본이 정해진 뒤에 판단하므로 work_binding.delete 에 있다. (active_jobs 를 씀)
+
+PROJECT, WORK = "project", "work"
+_SCRIPT_WORK = "이 작업본으로 AI 변환이 진행 중일 때는 저장할 수 없습니다. 변환이 끝난 뒤 다시 저장해 주세요."
+_MANUSCRIPT = "AI 작업이 진행 중이라 원고를 교체할 수 없습니다. 작업이 끝난 뒤 다시 시도해 주세요."
+RULES: dict[str, dict[str, tuple[str, str]]] = {
+    "convert_start": {"convert": (PROJECT, "이미 변환이 진행 중입니다."),
+                      "bible": (PROJECT, "인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 변환해 주세요.")},
+    "convert_apply": {"convert": (PROJECT, "AI 변환이 진행 중입니다. 변환이 끝난 뒤 반영해 주세요."),
+                      "bible": (PROJECT, "인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 반영해 주세요.")},
+    "bible_start": {"convert": (PROJECT, "AI 대본 변환이 진행 중입니다. 변환이 끝난 뒤 생성해 주세요."),
+                    "bible": (PROJECT, "이미 인물표·장소표를 생성하는 중입니다.")},
+    "bible_save": {"bible": (PROJECT, "생성이 진행 중일 때는 저장할 수 없습니다.")},
+    "script_save": {"convert": (WORK, _SCRIPT_WORK)},
+    "script_rename": {"convert": (WORK, "AI 변환 중에는 배역을 바꿀 수 없습니다.")},
+    "script_restore": {"convert": (WORK, "AI 변환 중에는 되돌릴 수 없습니다.")},
+    "script_upload": {"convert": (WORK, "AI 변환 중에는 업로드할 수 없습니다.")},  # 미리보기·적용 모두
+    "manuscript_replace": {"convert": (PROJECT, _MANUSCRIPT), "bible": (PROJECT, _MANUSCRIPT)},
+    "project_delete": {"convert": (PROJECT, "AI 작업이 진행 중이라 삭제하지 않았습니다."),
+                       "bible": (PROJECT, "AI 작업이 진행 중이라 삭제하지 않았습니다.")},
+}
+
+
+def active_jobs(db: Session, project_id: int) -> list[tuple[Kind, object]]:
+    """이 작품에서 진행 중인 AI 작업 (종류, 작업) 목록. 변환 기록에서 지운 것도 포함 (진행 중이면 지워지지 않음)."""
+    out = []
+    for kind in KINDS:
+        m = kind.model
+        out += [(kind, job) for job in db.scalars(
+            select(m).where(m.project_id == project_id, m.status.in_(ACTIVE_STATUSES)).order_by(m.id))]
+    return out
+
+
+def blocking(db: Session, project_id: int, action: str, work: int | None = None) -> str | None:
+    """이 행동을 지금 할 수 없으면 화면에 보여 줄 이유, 할 수 있으면 None. (RULES 참고)"""
+    rules = RULES[action]
+    for kind, job in active_jobs(db, project_id):
+        rule = rules.get(kind.thread)
+        if rule is None:
+            continue
+        scope, message = rule
+        if scope == PROJECT or job.work == work:
+            return message
+    return None
 
 
 # ---------------------------------------------------------------- 진행 상태

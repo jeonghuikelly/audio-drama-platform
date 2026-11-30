@@ -6,7 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 
-# 작업 상태값. 다음 개발 단계에서 converting, script_ready 등을 추가한다.
+# 작품 상태값: 저장하지 않고 project_service.status 가 계산한다. (projects.status 열은 예전 값이 남아 있을 뿐 쓰지 않음)
 STATUS_REGISTERED = "registered"  # 작품 등록됨 (원고 없음)
 STATUS_UPLOADED = "uploaded"  # 원고 업로드 완료
 
@@ -50,7 +50,7 @@ class Project(Base):
     source_pdf_stored: Mapped[str] = mapped_column(String(255), nullable=False, default="")  # source/{무작위}.pdf
     source_pdf_pages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     converted_filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")  # 변환한 DOCX 저장 이름
-    status: Mapped[str] = mapped_column(String(30), nullable=False, default=STATUS_REGISTERED)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default=STATUS_REGISTERED)  # 더 쓰지 않음 (열은 지울 수 없어 남김)
     project_type: Mapped[str] = mapped_column(String(20), nullable=False, default=TYPE_DRAMA)
     # 오디오북 파일명용: book_{작품명}_({쪽})_{도서번호}-{순번}_{성우}_{YYMMDD}{작업자}.xlsx
     book_number: Mapped[str] = mapped_column(String(20), nullable=False, default="")
@@ -65,10 +65,6 @@ class Project(Base):
     def from_pdf(self) -> bool:
         """지금 원고가 PDF 에서 변환한 Word 그대로인지. (수정본으로 교체했으면 False)"""
         return bool(self.converted_filename) and self.converted_filename == self.stored_filename
-
-    @property
-    def status_label(self) -> str:
-        return STATUS_LABELS.get(self.status, self.status)
 
     @property
     def is_audiobook(self) -> bool:

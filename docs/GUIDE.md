@@ -52,9 +52,10 @@
 | — | 지침서 현행화, 쓰지 않는 값 정리 | `9fa1b5f` |
 | — | **PDF 원고 → Word 변환**: 신규 등록에서 PDF 를 올리면 Word 로 변환해 원고로 사용, 변환된 Word 내려받기, 수정한 Word 로 **원고 교체** | `537d072` |
 | — | **작업본 묶임 정리**: 변환 ↔ 작업본 연결을 버전 메모 대신 `work_bindings` 표로, 기록·조회·삭제를 `work_binding.py` 한 곳에 (화면 동작은 그대로) | `fb5adf9` |
-| — | **AI 작업 공용 module**: 변환·인물표 생성의 시작·중단·실패·재시작 정리·진행률·남은 시간을 `ai_job.py` 한 곳에 (화면·주소는 그대로) | (이번) |
+| — | **AI 작업 공용 module**: 변환·인물표 생성의 시작·중단·실패·재시작 정리·진행률·남은 시간을 `ai_job.py` 한 곳에 (화면·주소는 그대로) | `776376f` |
+| — | **잠금 규칙표·작품 상태 계산**: 'AI 작업 중이면 못 하는 행동'을 `ai_job.RULES` 표 하나로, XLSX 업로드 **적용**도 잠금(빈틈 수정), 작품 상태는 저장 대신 계산 | (이번) |
 
-- 테스트: pytest **197개 통과**
+- 테스트: pytest **244개 통과**
 - 오디오북 샘플 "당신이 옳다"(11~57쪽): 문장 나누기 **92.0%**·글자까지 87.6% 일치 (5.9)
 - 현재 AI 설정: **`AI_PROVIDER=claude-api`** (Anthropic Claude API, 토큰 과금 — 2026-11-20 전환) + **`CLAUDE_MODEL=claude-sonnet-5-5`**, **`SPEAKER_CONFIDENCE_THRESHOLD=0.85`** (2026-11-19 전환) — 모델·기준은 비교 결과에 따라 선택 (7.5, 7.5.1)
   - 그 전에는 `claude-cli`(Claude Code CLI, Pro 요금제). 되돌리려면 `.env` 의 `AI_PROVIDER` 만 바꾸고 서버 재시작
@@ -676,7 +677,7 @@ audio-drama-platform/
 │   ├── services/
 │   │   ├── file_service.py     # DOCX·PDF 검증·저장, PDF 변환 연결, 원고 교체 백업, 작품 폴더 삭제
 │   │   ├── pdf_converter.py    # PDF → Word(DOCX) 변환 (글자·문단 중심, 쪽 = 구역, 머리말·쪽 번호 제외)
-│   │   ├── project_service.py  # 작품 입력 검증·생성·수정·선택 삭제
+│   │   ├── project_service.py  # 작품 입력 검증·생성·수정·선택 삭제, 작품 상태 계산(status)·유형 잠금(type_locked)
 │   │   ├── docx_parser.py      # 원고 분석 (목차, 화 분할, 서식 코드)
 │   │   ├── text_cleaner.py     # 따옴표 정제, 해설/대사/속마음 분리
 │   │   ├── draft_builder.py    # 규칙 기반 초안 (AI 입력)
@@ -686,7 +687,7 @@ audio-drama-platform/
 │   │   │   ├── openai_provider.py  # OpenAI(ChatGPT) API
 │   │   │   └── claude_provider.py  # Claude Code CLI / Anthropic API
 │   │   ├── ai_converter.py     # 대본 변환: 요청 구성, 결과 적용, 캐시, 중단
-│   │   ├── ai_job.py           # ★ AI 작업 공용: 시작(백그라운드)·중단 요청·사용량·실패·재시작 정리·진행률·남은 시간 (종류는 Kind 로)
+│   │   ├── ai_job.py           # ★ AI 작업 공용: 시작(백그라운드)·중단 요청·사용량·실패·재시작 정리·진행률·남은 시간 (종류는 Kind 로), 잠금 규칙표(RULES·blocking)
 │   │   ├── conversion_service.py # 변환: 시작 검사, 할 일(구간별 AI → 작업본 반영), 변환 기록 [반영], XLSX
 │   │   ├── work_binding.py     # ★ 작업본 묶임: 변환 ↔ 작업본 연결 기록·조회·기록 삭제(묶인 작업본까지)·고아 정리·예전 메모 옮기기
 │   │   ├── job_numbering.py    # 작품별 작업 순번(변환 #N·생성 #N), 예전 기록 정리
@@ -747,6 +748,11 @@ data/uploads/{작품ID}/
 
 - 작업(변환·인물표 생성 공통) 기록의 모델 열: `공급자/모델` (예: `gemini/gemini-3.8-flash`)
 - 작품: `registered`(등록됨) → `uploaded`(원고 업로드 완료) → `converting`(AI 변환 중) → `converted`(AI 대본 완료) / `convert_failed`(AI 변환 실패)
+  - **저장하지 않고 계산한다** (`project_service.status`): 원고 없음 → 등록됨 / 변환 진행 중 → AI 변환 중 / 작업본 있음 → AI 대본 완료 / 작업본 없고 마지막 변환이 실패 → AI 변환 실패 / 그 밖 → 원고 업로드 완료.
+    `projects.status` 열은 예전 값이 남아 있을 뿐 쓰지도 읽지도 않는다.
+- 진행 중(잠금 판단) = `queued`·`running`·`cancelling` (`ACTIVE_STATUSES` 하나). AI 작업 중 못 하는 행동은 `ai_job.RULES` 표 한 곳에 있다:
+  변환 시작·반영·인물표 생성 시작·원고 교체·작품 삭제는 어느 AI 작업이든 진행 중이면 막고, 인물표 편집은 인물표 생성 중에만,
+  대본 편집·배역 변경·되돌리기·XLSX 업로드(미리보기·적용)는 **그 작업본으로 변환 중일 때만** 막는다. 변환 기록 삭제는 `work_binding.delete` 가 함께 지울 작업본을 정한 뒤 판단
 - 변환 작업: `queued` → `running` → `completed` / `failed` / `cancelling`(중단 요청됨) → `cancelled`(중단됨)
 - 버전 출처: AI 변환 반영 / 웹 편집 저장 / XLSX 업로드 / 되돌리기 / 자동 백업
 
@@ -781,7 +787,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 - 임시 폴더를 사용하므로 실제 `data/` 에 영향 없음
 - AI 호출은 모두 가짜 응답 → 비용 없음 (공급자 SDK 도 가짜로 바꿔 끼움)
 - **실제 `.env` 의 AI 설정·키를 읽지 않도록** 테스트 환경을 고정 (`tests/conftest.py`)
-- 현재 197개 (샘플이 없는 PC에서는 4개 건너뜀)
+- 현재 244개 (샘플이 없는 PC에서는 4개 건너뜀)
 - `docs/samples/` 가 있으면 샘플 원고 기준 테스트도 실행(화 11개, `***` 47개, 속마음 수 등), 없으면 건너뜀
 - 커밋 전 반드시 전체 통과 확인
 
@@ -912,6 +918,8 @@ python -m tools.evaluate_audiobook "docs/samples/book_당신이 옳다.docx" "do
 | 작품 삭제는 **완전 삭제**(휴지통 없음), 브라우저 확인 창 1번 | 사용자 결정 (B안) |
 | 작품 폴더는 한 번에 옮긴 뒤 지움, 실패하면 DB 삭제도 취소 | DB 가 작품 번호를 재사용 → 일부 파일이 남으면 새 작품에 섞임 |
 | AI 작업 중인 작품은 삭제하지 않음 | 백그라운드 작업이 그 폴더와 DB 에 계속 씀 |
+| AI 작업 중 잠금은 `ai_job.RULES` 표 하나, 판단 기준은 '진행 중인 작업이 하나라도 있나' (2026-11-30) | 9곳에서 3가지 방식으로 확인하던 것을 모음 — 정리하다 XLSX 업로드 **적용**에 잠금이 빠진 것을 찾아 막음. 서비스끼리 서로 import 하던 순환도 없어짐 |
+| 작품 상태는 저장하지 않고 계산 (`project_service.status`) | 8곳에서 서로 다른 규칙으로 덮어써 어긋날 수 있었음. 계산값이 사실과 맞음 (예: 작업본 0개 + 마지막 변환 실패 → 'AI 변환 실패') |
 | 작업 번호는 작품별 순번, 변환 → 작업본 버전 연결 | DB 번호는 모든 작품 공용이라 첫 변환이 #12 로 보여 혼란 (사용자 요청) |
 | 예전 기록은 서버 시작 시 한 번 정리, 바꾸기 전 DB 백업 | 버전 메모의 예전 번호까지 같은 순번으로 맞춤. 기존 기록을 고치므로 백업 |
 | 진행 상태: 행·글자 단위 진행률 + 지난 기록 기반 남은 시간, 2초마다 상태만 갱신 | 구간 단위 막대는 2분씩 멈춰 보임 (사용자 요청). 페이지 전체 새로고침 대신 상태 주소(JSON) |

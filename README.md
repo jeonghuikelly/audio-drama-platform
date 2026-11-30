@@ -83,7 +83,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pytest -q
 ```
 
-- 현재 **197개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
+- 현재 **244개** — 임시 폴더를 쓰므로 실제 `data/` 에 영향 없음, AI 호출은 모두 가짜 응답(비용 없음), 실제 `.env` 의 키를 읽지 않음
 - `docs/samples/`(저작권 자료, Git 제외)가 없으면 샘플 기준 테스트 4개는 건너뜁니다.
 
 ## 5. 작업 흐름

@@ -181,7 +181,11 @@ def test_register_with_pdf_and_download(client, upload_dir, book_pdf):
     assert res.status_code == 303
     pid = int(res.headers["location"].split("/")[2].split("?")[0])
     project = _project(pid)
-    assert project.status == "uploaded" and project.from_pdf
+    from app.database import SessionLocal
+    from app.services import project_service
+    db = SessionLocal()
+    assert project_service.status(db, project) == "uploaded" and project.from_pdf  # 원고가 있으면 '원고 업로드 완료'
+    db.close()
     assert project.original_filename == "당신이 옳다.docx" and project.source_pdf_filename == "당신이 옳다.pdf"
     assert project.source_pdf_pages >= 3
     assert (upload_dir / str(pid) / project.stored_filename).exists()

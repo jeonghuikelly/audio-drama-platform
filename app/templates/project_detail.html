@@ -14,7 +14,7 @@
 <div class="page-head">
   <h1>{{ project.title }}</h1>
   <span class="badge badge-type">{{ project.type_label }}</span>
-  {% if not project.is_audiobook %}<span class="badge badge-{{ project.status }}">{{ project.status_label }}</span>{% endif %}
+  {% if not project.is_audiobook and status %}<span class="badge badge-{{ status }}">{{ status_label(status) }}</span>{% endif %}
 </div>
 
 <section class="card">

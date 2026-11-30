@@ -31,11 +31,10 @@ def bible_page(project_id: int, request: Request, db: Session = Depends(get_db))
     bible = bible_service.load_bible(project_id)
     if bible is None:
         return _not_found(request, "인물표·장소표가 없습니다. 작품 상세 화면에서 먼저 생성해 주세요.")
-    job = ai_job.latest(db, bible_service.KIND, project_id)
     return templates.TemplateResponse(request, "bible.html", {
         "project": project,
         "summary": bible_service.bible_summary(bible),
-        "locked": bool(job and job.is_active),
+        "locked": ai_job.blocking(db, project_id, "bible_save") is not None,
     })
 
 
@@ -68,9 +67,8 @@ def _check_sizes(data: dict) -> None:
 
 @router.put("/api/projects/{project_id}/bible")
 def save_bible(project_id: int, payload: dict = Body(...), db: Session = Depends(get_db)):
-    job = ai_job.latest(db, bible_service.KIND, project_id)
-    if job is not None and job.is_active:
-        return JSONResponse({"error": "생성이 진행 중일 때는 저장할 수 없습니다."}, status_code=409)
+    if reason := ai_job.blocking(db, project_id, "bible_save"):
+        return JSONResponse({"error": reason}, status_code=409)
     current = bible_service.load_bible(project_id)
     if current is None:
         return JSONResponse({"error": "인물표·장소표가 없습니다."}, status_code=404)

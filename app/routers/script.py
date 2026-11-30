@@ -45,12 +45,6 @@ def _editor_url(project_id: int, msg: str = "", error: str = "", work: int = 1) 
     return f"{url}?{urlencode(params)}" if params else url
 
 
-def _converting(db: Session, project_id: int, work: int) -> bool:
-    """이 작업본으로 AI 변환이 진행 중인지. (다른 작업본은 그대로 편집할 수 있음)"""
-    job = ai_job.latest(db, conversion_service.KIND, project_id)
-    return job is not None and job.is_active and job.work == work
-
-
 # ------------------------------------------------------------------ 편집 화면
 
 
@@ -74,7 +68,7 @@ def script_editor(project_id: int, request: Request, work: int = 1, db: Session 
         "versions": versions,
         "modified": not versions or not script_store.is_saved_as(project_id, versions[0], work),
         "sources": work_binding.view(db, project_id).sources.get(work, []),  # 결과가 들어간 변환 (#4, 1~2화)
-        "converting": _converting(db, project_id, work),
+        "converting": ai_job.blocking(db, project_id, "script_save", work) is not None,  # 이 작업본으로 변환 중
         "msg": request.query_params.get("msg", ""),
         "error": request.query_params.get("error", ""),
         "review_items": script_store.review_items(ws),
@@ -157,9 +151,8 @@ def _parse_lines(raw) -> list[ScriptLine]:
 @router.put("/api/projects/{project_id}/script/episodes/{index}")
 def save_episode(project_id: int, index: int, payload: dict = Body(...), work: int = 1,
                  db: Session = Depends(get_db)):
-    if _converting(db, project_id, work):
-        return JSONResponse({"error": "이 작업본으로 AI 변환이 진행 중일 때는 저장할 수 없습니다. 변환이 끝난 뒤 다시 저장해 주세요."},
-                            status_code=409)
+    if reason := ai_job.blocking(db, project_id, "script_save", work):
+        return JSONResponse({"error": reason}, status_code=409)
     try:
         lines = _parse_lines(payload.get("lines"))
         ws = script_store.replace_episode(project_id, index, lines, work)
@@ -185,8 +178,8 @@ def rename_character(project_id: int, old: str = Form(""), new: str = Form(""), 
             url = url.replace("/script?", "/script/characters?", 1)
         return RedirectResponse(url, status_code=303)
 
-    if _converting(db, project_id, work):
-        return go(error="AI 변환 중에는 배역을 바꿀 수 없습니다.")
+    if reason := ai_job.blocking(db, project_id, "script_rename", work):
+        return go(error=reason)
     try:
         count = script_store.rename_character(project_id, old, new, work)
     except ValueError as exc:
@@ -205,8 +198,8 @@ def save_version(project_id: int, note: str = Form(""), work: int = 1, db: Sessi
 
 @router.post("/projects/{project_id}/script/versions/{version_id}/restore")
 def restore_version(project_id: int, version_id: int, work: int = 1, db: Session = Depends(get_db)):
-    if _converting(db, project_id, work):
-        return RedirectResponse(_editor_url(project_id, error="AI 변환 중에는 되돌릴 수 없습니다.", work=work),
+    if reason := ai_job.blocking(db, project_id, "script_restore", work):
+        return RedirectResponse(_editor_url(project_id, error=reason, work=work),
                                 status_code=303)
     try:
         version = script_store.restore_version(db, project_id, version_id, work)
@@ -239,8 +232,8 @@ def upload_script(project_id: int, request: Request, file: UploadFile | None = F
         return _not_found(request)
     if script_store.load_working(project_id, work) is None:  # 없는 작업본 번호로 새 작업본이 생기지 않게
         return _not_found(request, NO_WORKING)
-    if _converting(db, project_id, work):
-        return RedirectResponse(_editor_url(project_id, error="AI 변환 중에는 업로드할 수 없습니다.", work=work),
+    if reason := ai_job.blocking(db, project_id, "script_upload", work):
+        return RedirectResponse(_editor_url(project_id, error=reason, work=work),
                                 status_code=303)
     try:
         data = file.file.read(script_upload.config.MAX_UPLOAD_SIZE_BYTES + 1) if file else b""
@@ -264,6 +257,8 @@ def upload_script(project_id: int, request: Request, file: UploadFile | None = F
 def apply_upload(project_id: int, work: int = 1, db: Session = Depends(get_db)):
     if script_store.load_working(project_id, work) is None:
         return RedirectResponse(_editor_url(project_id, error="작업본이 없습니다.", work=work), status_code=303)
+    if reason := ai_job.blocking(db, project_id, "script_upload", work):  # 미리보기 뒤에 변환이 시작됐으면
+        return RedirectResponse(_editor_url(project_id, error=reason, work=work), status_code=303)
     try:
         version = script_upload.apply_pending(db, project_id, work)
     except script_upload.UploadError as exc:

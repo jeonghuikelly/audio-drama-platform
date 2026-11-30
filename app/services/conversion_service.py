@@ -18,13 +18,7 @@ from app.models.conversion import (
 )
 from app.models.script import Episode, Script
 from app.models.script_version import ScriptVersion
-from app.models.project import (
-    STATUS_CONVERT_FAILED,
-    STATUS_CONVERTED,
-    STATUS_CONVERTING,
-    STATUS_UPLOADED,
-    Project,
-)
+from app.models.project import Project
 from app.services import (
     ai_converter,
     ai_job,
@@ -106,13 +100,8 @@ def start_conversion(
     count = len(manuscript.episodes)
     if not (1 <= episode_from <= episode_to <= count):
         raise ConversionStartError(f"변환 범위가 올바르지 않습니다. (1 ~ {count}화 사이에서 선택)")
-    active = ai_job.latest(db, KIND, project.id)
-    if active is not None and active.is_active:
-        raise ConversionStartError("이미 변환이 진행 중입니다.")
-    from app.services import bible_service  # 순환 import 방지
-    bible_job = ai_job.latest(db, bible_service.KIND, project.id)
-    if bible_job is not None and bible_job.is_active:
-        raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 변환해 주세요.")
+    if reason := ai_job.blocking(db, project.id, "convert_start"):
+        raise ConversionStartError(reason)
     work, is_new = resolve_target(project.id, target)
     titles = [e.title for e in manuscript.episodes[episode_from - 1:episode_to]]
     edited = [] if is_new else script_store.edited_overlap(project.id, titles, work)
@@ -134,7 +123,6 @@ def start_conversion(
         episode_to=episode_to,
     )
     db.add(job)
-    project.status = STATUS_CONVERTING
     db.commit()
     db.refresh(job)
     logger.info("AI 변환 시작: project=%s 변환 #%s (job=%s) → 작업본 %s%s 범위=%d~%d화 model=%s effort=%s",
@@ -169,13 +157,8 @@ def apply_results(db: Session, project: Project, seqs: list[int], target: str | 
     jobs = _selected_jobs(db, project.id, seqs)
     if not jobs:
         raise ConversionStartError("변환 기록을 찾을 수 없습니다.")
-    active = ai_job.latest(db, KIND, project.id)
-    if active is not None and active.is_active:
-        raise ConversionStartError("AI 변환이 진행 중입니다. 변환이 끝난 뒤 반영해 주세요.")
-    from app.services import bible_service  # 순환 import 방지
-    bible_job = ai_job.latest(db, bible_service.KIND, project.id)
-    if bible_job is not None and bible_job.is_active:
-        raise ConversionStartError("인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 반영해 주세요.")
+    if reason := ai_job.blocking(db, project.id, "convert_apply"):
+        raise ConversionStartError(reason)
     usable = [j for j in jobs if has_result(project.id, j)]
     skipped = [j.seq for j in jobs if j not in usable]
     if not usable:
@@ -208,8 +191,6 @@ def apply_results(db: Session, project: Project, seqs: list[int], target: str | 
     combined = Script(title=project.title, episodes=[episodes[t] for t in titles])
     version = work_binding.bind_result(db, project.id, work, combined, order, characters, usable,
                                        work_binding.KIND_APPLY)
-    project.status = STATUS_CONVERTED
-    db.commit()
     logger.info("변환 결과 반영: project=%s 변환 %s → 작업본 %s%s v%s (건너뜀 %s)",
                 project.id, seq_label(applied), work, " (새로)" if is_new else "", version.version, skipped)
     return version, applied, skipped
@@ -264,7 +245,6 @@ def _run(db: Session, job: ConversionJob, ctx: ai_job.Context) -> None:
         db, project.id, job.work, result.script, order_titles, result.registry.characters, [job],
         work_binding.KIND_PARTIAL if cancelled else work_binding.KIND_CONVERT,
     )
-    project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_UPLOADED
     if cancelled:
         ctx.finish(JOB_CANCELLED, f"중단됨 ({len(result.script.episodes)}개 화 반영)", result.usage, result.stats)
     else:
@@ -273,12 +253,6 @@ def _run(db: Session, job: ConversionJob, ctx: ai_job.Context) -> None:
     logger.info("AI 변환 %s: project=%s 변환 #%s (job=%s) → 작업본 %s v%s 비용≈$%.3f 통계=%s",
                 "중단" if cancelled else "완료", project.id, job.seq, job.id, job.work, version.version if version else "-",
                 job.cost_usd, result.stats)
-
-
-def _on_failed(db: Session, job: ConversionJob) -> None:
-    project = db.get(Project, job.project_id)
-    if project is not None:
-        project.status = STATUS_CONVERTED if script_store.list_works(project.id) else STATUS_CONVERT_FAILED
 
 
 # 남은 시간 기본값 (지난 기록이 없을 때): 최근 기록에서 300행 구간이 약 100~110초 (Sonnet 5.5, CLI·API 비슷)
@@ -296,7 +270,6 @@ KIND = ai_job.Kind(
                          ai_seconds="ai_seconds", default_rate=DEFAULT_SECONDS_PER_LINE, min_sample=30),),
     step=(None, "chunk_lines", "chunk_started_at"),
     first_unit="첫 구간이",
-    on_failed=_on_failed,
 )
 
 

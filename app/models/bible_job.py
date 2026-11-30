@@ -8,12 +8,7 @@ from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
-from app.models.conversion import (
-    JOB_CANCELLING,
-    JOB_QUEUED,
-    JOB_RUNNING,
-    JOB_STATUS_LABELS,
-)
+from app.models.conversion import ACTIVE_STATUSES, JOB_QUEUED, JOB_RUNNING, JOB_STATUS_LABELS
 
 
 def _now() -> datetime:
@@ -64,7 +59,7 @@ class BibleJob(Base):
 
     @property
     def is_active(self) -> bool:
-        return self.status in (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
+        return self.status in ACTIVE_STATUSES
 
     @property
     def can_cancel(self) -> bool:

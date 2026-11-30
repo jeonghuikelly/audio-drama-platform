@@ -13,6 +13,9 @@ JOB_FAILED = "failed"
 JOB_CANCELLING = "cancelling"  # 중단 요청됨 → 진행 중인 구간이 끝나면 중단
 JOB_CANCELLED = "cancelled"
 
+# 진행 중 (백그라운드 작업이 폴더·DB 에 쓰는 중): 변환·인물표 생성 공통, 잠금 판단은 모두 이것 (ai_job.blocking)
+ACTIVE_STATUSES = (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
+
 JOB_STATUS_LABELS = {
     JOB_QUEUED: "대기 중",
     JOB_RUNNING: "변환 중",
@@ -79,7 +82,7 @@ class ConversionJob(Base):
 
     @property
     def is_active(self) -> bool:
-        return self.status in (JOB_QUEUED, JOB_RUNNING, JOB_CANCELLING)
+        return self.status in ACTIVE_STATUSES
 
     @property
     def can_cancel(self) -> bool:
