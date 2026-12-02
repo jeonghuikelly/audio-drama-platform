@@ -13,10 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 def manuscript_path(project: Project) -> Path | None:
-    if not project.stored_filename:
-        return None
-    path = file_service.project_upload_dir(project.id) / project.stored_filename
-    return path if path.exists() else None
+    return file_service.manuscript_file(project.id, project.stored_filename)
 
 
 def analyze(project: Project) -> ParsedManuscript:

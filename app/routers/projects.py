@@ -467,7 +467,7 @@ def download_manuscript(project_id: int, request: Request, db: Session = Depends
     if project is None or not file_service.file_exists(project_id, project.stored_filename):
         return templates.TemplateResponse(request, "not_found.html", {"message": "원고 파일을 찾을 수 없습니다."},
                                           status_code=404)
-    return _attachment(file_service.project_upload_dir(project_id) / project.stored_filename,
+    return _attachment(file_service.manuscript_file(project_id, project.stored_filename),
                        project.original_filename or "원고.docx",
                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
@@ -477,10 +477,10 @@ def download_source_pdf(project_id: int, request: Request, db: Session = Depends
     """원본 PDF 내려받기."""
     project = project_service.get_project(db, project_id)
     if project is None or not project.source_pdf_stored or \
-            not (file_service.project_upload_dir(project_id) / project.source_pdf_stored).exists():
+            not file_service.manuscript_file(project_id, project.source_pdf_stored):
         return templates.TemplateResponse(request, "not_found.html", {"message": "원본 PDF를 찾을 수 없습니다."},
                                           status_code=404)
-    return _attachment(file_service.project_upload_dir(project_id) / project.source_pdf_stored,
+    return _attachment(file_service.manuscript_file(project_id, project.source_pdf_stored),
                        project.source_pdf_filename or "원고.pdf", "application/pdf")
 
 

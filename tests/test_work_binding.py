@@ -8,7 +8,7 @@ from app.models.project import Project
 from app.models.script import Script
 from app.models.script_version import ScriptVersion
 from app.models.work_binding import WorkBinding
-from app.services import script_store, work_binding
+from app.services import project_files, script_store, work_binding
 from tests.test_bible import project_ready  # noqa: F401  (픽스처 재사용)
 from tests.test_works import _job_row, _titles, two_works  # noqa: F401  (픽스처 재사용)
 
@@ -61,14 +61,14 @@ def test_delete_restores_folders_when_move_fails(client, two_works, monkeypatch)
     client.post(f"/projects/{pid}/convert", data={"episode_from": 2, "episode_to": 2, "target": "1"})  # #3 → 작업본 1
     assert client.post(f"/projects/{pid}/convert/apply", data={"seqs": ["1"], "target": "2"},
                        follow_redirects=False).status_code == 303  # #1 → 작업본 2 도: 작업본 1·2 가 한 묶음
-    real = work_binding._detach_work
+    real = project_files.detach_work
 
     def flaky(project_id, work):
         if work == 2:
             raise OSError("다른 프로그램에서 열려 있음")
         return real(project_id, work)
 
-    monkeypatch.setattr(work_binding, "_detach_work", flaky)
+    monkeypatch.setattr(project_files, "detach_work", flaky)
     res = client.post(f"/projects/{pid}/convert/delete", data={"seqs": ["3"]}, follow_redirects=False)
     assert res.status_code == 400 and "다른 프로그램에서 열려 있어 삭제하지 못했습니다" in res.text
     assert script_store.list_works(pid) == [1, 2]  # 먼저 옮긴 작업본 1 도 제자리

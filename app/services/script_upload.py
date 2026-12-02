@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import config
 from app.models.script import Script, ScriptLine
 from app.models.script_version import SOURCE_UPLOAD
-from app.services import script_store, xlsx_reader
+from app.services import project_files, script_store, xlsx_reader
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +41,7 @@ class UploadPreview:
         return bool(self.changed or self.added or self.removed or self.episodes_added or self.episodes_removed)
 
 
-def _pending_path(project_id: int, work: int = 1):
-    return script_store.script_dir(project_id, work) / "pending_upload.json"
+_pending_path = project_files.script_pending_upload
 
 
 def _signature(line: ScriptLine) -> tuple:

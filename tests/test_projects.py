@@ -6,7 +6,7 @@ from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_COMPLETED, JOB_RUNNING, ConversionJob
 from app.models.project import Project
 from app.models.script_version import ScriptVersion
-from app.services import file_service, project_service
+from app.services import project_files, project_service
 from tests.conftest import DOCX_MIME, make_docx_bytes
 
 
@@ -244,7 +244,7 @@ def _add_related(pid: str, job_status: str = JOB_COMPLETED) -> None:
     db.add(ScriptVersion(project_id=int(pid), version=1, source="ai", filename="v1.json"))
     db.commit()
     db.close()
-    folder = file_service.project_upload_dir(int(pid))
+    folder = project_files.root(int(pid))
     for rel in ("script/working.json", "script/versions/v1.json", "conversion/cache/a.json", "bible/bible.json"):
         (folder / rel).parent.mkdir(parents=True, exist_ok=True)
         (folder / rel).write_text("{}", encoding="utf-8")
@@ -353,7 +353,7 @@ def test_delete_keeps_project_when_folder_cannot_move(client, upload_dir, monkey
     def locked(project_id):
         raise PermissionError("다른 프로그램에서 사용 중")
 
-    monkeypatch.setattr(file_service, "detach_project_dir", locked)
+    monkeypatch.setattr(project_files, "detach_project", locked)
     res = client.post("/projects/delete", data={"project_ids": [pid]}, follow_redirects=False)
     assert res.headers["location"] == "/?failed=1"
     assert _records(pid)["projects"] == 1 and list((upload_dir / pid).glob("*.docx"))
@@ -379,5 +379,5 @@ def test_purge_leftover_folders(client, upload_dir):
     leftover = upload_dir / ".deleting-7-abcd1234"
     (leftover / "script").mkdir(parents=True)
     (leftover / "script" / "working.json").write_text("{}", encoding="utf-8")
-    file_service.purge_leftovers()
+    project_files.purge_leftovers()
     assert not leftover.exists()

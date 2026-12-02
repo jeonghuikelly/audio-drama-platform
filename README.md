@@ -146,6 +146,7 @@ audio-drama-platform/
 │   ├── routers/         # projects(상세·변환), script(검증·업로드·버전·배역), bible(인물표)
 │   ├── services/
 │   │   ├── llm/         # ★ AI 공급자 교체형 연결: claude_provider, gemini_provider, openai_provider
+│   │   ├── project_files · file_service   # 작품 폴더 배치(모든 경로·삭제 대기 폴더), 원고 저장·PDF 변환·원고 백업
 │   │   ├── docx_parser · text_cleaner · draft_builder   # 원고 분석, 규칙 기반 초안
 │   │   ├── ai_job · ai_converter · conversion_service · job_numbering · work_binding   # AI 작업 공용(시작·중단·진행률), AI 대본 변환, 작품별 작업 번호, 변환 ↔ 작업본 묶임
 │   │   ├── script_store · script_upload · xlsx_writer · xlsx_reader   # 작업본, 버전, XLSX 입출력

@@ -1,14 +1,13 @@
-"""원고 파일(DOCX·PDF) 검증 및 저장, PDF → DOCX 변환, 원고 교체 백업."""
+"""원고 파일(DOCX·PDF) 검증 및 저장, PDF → DOCX 변환, 원고 교체 백업. (경로는 project_files)"""
 import logging
 import re
-import shutil
-import uuid
 from datetime import datetime
 from pathlib import Path
 
 from docx import Document
 
 from app import config
+from app.services import project_files
 
 logger = logging.getLogger(__name__)
 
@@ -47,15 +46,6 @@ def sanitize_filename(filename: str | None, extensions: set[str] | None = None) 
     return name
 
 
-def project_upload_dir(project_id: int) -> Path:
-    return config.UPLOAD_DIR / str(project_id)
-
-
-def conversion_dir(project_id: int) -> Path:
-    """AI 변환 결과(job{id}.json)와 구간별 캐시(cache/) 폴더."""
-    return project_upload_dir(project_id) / "conversion"
-
-
 def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple[str, str]:
     """DOCX 파일을 검증한 뒤 프로젝트 폴더에 저장한다.
 
@@ -63,10 +53,10 @@ def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple
     """
     safe_name = sanitize_filename(original_filename)
 
-    target_dir = project_upload_dir(project_id)
+    stored_name = project_files.new_manuscript_name()
+    target_path = project_files.stored(project_id, stored_name)
+    target_dir = target_path.parent
     target_dir.mkdir(parents=True, exist_ok=True)
-    stored_name = f"{uuid.uuid4().hex}.docx"
-    target_path = target_dir / stored_name
 
     # 용량 제한을 지키며 조금씩 나눠서 저장
     written = 0
@@ -106,10 +96,10 @@ def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple
 def save_pdf(project_id: int, file_obj, original_filename: str | None) -> tuple[str, str]:
     """PDF 원본을 검증한 뒤 작품 폴더의 source/ 에 저장한다. 반환: (정리된 원본 파일명, 'source/{무작위}.pdf')"""
     safe_name = sanitize_filename(original_filename, {".pdf"})
-    target_dir = project_upload_dir(project_id) / "source"
+    stored_name = project_files.new_pdf_name()
+    target_path = project_files.stored(project_id, stored_name)
+    target_dir = target_path.parent
     target_dir.mkdir(parents=True, exist_ok=True)
-    stored_name = f"source/{uuid.uuid4().hex}.pdf"
-    target_path = project_upload_dir(project_id) / stored_name
     written = 0
     try:
         with target_path.open("wb") as out:
@@ -138,10 +128,10 @@ def convert_pdf(project_id: int, pdf_stored: str):
     """
     from app.services import pdf_converter  # 변환할 때만 불러옴
 
-    stored_name = f"{uuid.uuid4().hex}.docx"
-    target = project_upload_dir(project_id) / stored_name
+    stored_name = project_files.new_manuscript_name()
+    target = project_files.stored(project_id, stored_name)
     try:
-        result = pdf_converter.convert(project_upload_dir(project_id) / pdf_stored, target)
+        result = pdf_converter.convert(project_files.stored(project_id, pdf_stored), target)
     except pdf_converter.PdfConvertError as exc:
         target.unlink(missing_ok=True)
         raise FileValidationError(str(exc)) from exc
@@ -155,77 +145,46 @@ def backup_manuscript(project_id: int, stored_filename: str | None) -> Path | No
     """원고를 교체하기 전에 지금 원고를 manuscript_backups/ 로 옮긴다. 반환: 옮긴 위치 (없으면 None)"""
     if not stored_filename:
         return None
-    source = project_upload_dir(project_id) / stored_filename
+    source = project_files.stored(project_id, stored_filename)
     if not source.exists():
         return None
-    backup_dir = project_upload_dir(project_id) / "manuscript_backups"
+    backup_dir = project_files.manuscript_backup_dir(project_id)
     backup_dir.mkdir(parents=True, exist_ok=True)
     target = backup_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{stored_filename}"
     source.rename(target)
     return target
 
 
+def restore_manuscript(project_id: int, backup: Path | None, stored_filename: str) -> None:
+    """원고 교체를 끝내지 못했을 때 백업해 둔 원고를 원래 이름으로 되돌린다."""
+    if backup is not None:
+        backup.rename(project_files.stored(project_id, stored_filename))
+
+
+def discard(project_id: int, stored_name: str) -> None:
+    """방금 저장했지만 쓰지 않게 된 원고 파일을 지운다. (DB 저장 실패 등)"""
+    project_files.stored(project_id, stored_name).unlink(missing_ok=True)
+
+
+def manuscript_file(project_id: int, stored_filename: str | None) -> Path | None:
+    """저장한 원고(또는 PDF) 파일. 없으면 None."""
+    if not stored_filename:
+        return None
+    path = project_files.stored(project_id, stored_filename)
+    return path if path.exists() else None
+
+
 def get_file_size(project_id: int, stored_filename: str | None) -> int | None:
     if not stored_filename:
         return None
-    path = project_upload_dir(project_id) / stored_filename
+    path = project_files.stored(project_id, stored_filename)
     return path.stat().st_size if path.exists() else None
 
 
 def file_exists(project_id: int, stored_filename: str | None) -> bool:
     if not stored_filename:
         return False
-    return (project_upload_dir(project_id) / stored_filename).exists()
-
-
-def remove_project_dir(project_id: int) -> None:
-    """작품 등록이 실패했을 때 방금 만든 폴더를 정리한다."""
-    shutil.rmtree(project_upload_dir(project_id), ignore_errors=True)
-
-
-# ---------------------------------------------------------------- 작품 삭제
-# 작품 폴더는 파일 하나씩 지우지 않고 '삭제 대기' 이름으로 한 번에 옮긴 뒤 지운다.
-# DB 가 지운 작품의 번호를 새 작품에 다시 쓰므로, 일부 파일만 남으면 새 작품에 섞이기 때문이다.
-_DELETING_PREFIX = ".deleting-"
-DELETING_PREFIX = _DELETING_PREFIX  # 작업본 폴더 삭제에도 씀 (work_binding._detach_work)
-
-
-def detach_project_dir(project_id: int) -> Path | None:
-    """작품 폴더를 삭제 대기 이름으로 옮긴다. 폴더가 없으면 None.
-
-    파일이 다른 프로그램에서 열려 있으면 (Windows) OSError 가 나고, 이때는 아무것도 바뀌지 않는다.
-    """
-    source = project_upload_dir(project_id)
-    if not source.exists():
-        return None
-    target = config.UPLOAD_DIR / f"{_DELETING_PREFIX}{project_id}-{uuid.uuid4().hex[:8]}"
-    source.rename(target)
-    return target
-
-
-def restore_project_dir(project_id: int, moved: Path | None) -> None:
-    """DB 삭제가 실패했을 때 옮겨 둔 폴더를 원래 이름으로 되돌린다."""
-    if moved is not None:
-        moved.rename(project_upload_dir(project_id))
-
-
-def purge_dir(path: Path | None) -> None:
-    """옮겨 둔 작품 폴더를 지운다. 남은 것은 서버를 다시 시작할 때 다시 지운다."""
-    if path is None:
-        return
-    shutil.rmtree(path, ignore_errors=True)
-    if path.exists():
-        logger.warning("작품 폴더를 다 지우지 못했습니다: %s (서버를 다시 시작하면 다시 지웁니다)", path)
-
-
-def purge_leftovers() -> None:
-    """지우다 남은 삭제 대기 폴더(작품·작업본)를 정리한다. (서버 시작 시)"""
-    if not config.UPLOAD_DIR.exists():
-        return
-    for path in config.UPLOAD_DIR.glob(f"{_DELETING_PREFIX}*"):
-        purge_dir(path)
-    for path in config.UPLOAD_DIR.glob(f"*/{_DELETING_PREFIX}*"):  # 작품 안의 작업본 폴더 (변환 기록 삭제)
-        purge_dir(path)
+    return project_files.stored(project_id, stored_filename).exists()
 
 
 def _remove_dir_if_empty(path: Path) -> None:

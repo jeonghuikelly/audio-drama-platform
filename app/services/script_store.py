@@ -2,9 +2,8 @@
 
 작품마다 "작업본" 대본을 여러 개(작업본 1, 2 …) JSON 파일로 관리한다.
 AI 대본 변환을 '새 작업본으로' 하면 번호가 하나 늘고, 기존 작업본은 그대로 남는다.
-  data/uploads/{작품ID}/script/working.json        ← 작업본 1 (예전부터 쓰던 위치)
-  data/uploads/{작품ID}/script/versions/v{n}.json  ← 작업본 1 의 버전 (DB의 script_versions 에 목록 기록)
-  data/uploads/{작품ID}/script-2/ …                ← 작업본 2 (같은 구조)
+작업본마다 working.json(지금 내용)과 versions/v{n}.json(버전, DB 의 script_versions 에 목록)이 있다.
+폴더 위치는 project_files 가 정한다.
 
 작업본을 바꾸는 경로: AI 변환 반영(화 단위 병합), 웹 편집 저장(화 단위), XLSX 재업로드(전체), 되돌리기(전체)
 """
@@ -20,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.models.script import SPEAKER_TYPES, Episode, Script, ScriptLine
 from app.models.script_version import SOURCE_AI, SOURCE_BACKUP, SOURCE_RESTORE, ScriptVersion
-from app.services import file_service
+from app.services import project_files
 
 logger = logging.getLogger(__name__)
 
@@ -146,33 +145,18 @@ def _similar(a: str, b: str) -> bool:
 
 
 # ---------------------------------------------------------------- 파일 입출력
-# 작업본 번호(work)별 폴더: 작업본 1 은 예전부터 쓰던 script/, 2 부터는 script-2/, script-3/ …
-
-
-def script_dir(project_id: int, work: int = 1) -> Path:
-    name = "script" if work == 1 else f"script-{work}"
-    return file_service.project_upload_dir(project_id) / name
-
-
-def _working_path(project_id: int, work: int = 1) -> Path:
-    return script_dir(project_id, work) / "working.json"
+_working_path = project_files.working_file
 
 
 def list_works(project_id: int) -> list[int]:
     """작업본 번호 목록. (작업본 파일이 있는 것만, 작은 번호부터)"""
-    base = file_service.project_upload_dir(project_id)
-    works = [1] if (base / "script" / "working.json").exists() else []
-    for path in base.glob("script-*/working.json"):
-        number = path.parent.name.removeprefix("script-")
-        if number.isdigit() and int(number) > 1:
-            works.append(int(number))
-    return sorted(works)
+    return project_files.works(project_id)
 
 
 def next_work(project_id: int) -> int:
     """새 작업본 번호. (폴더가 이미 있는 번호는 건너뜀 — 남아 있던 파일이 섞이지 않게)"""
     work = 1
-    while script_dir(project_id, work).exists():
+    while project_files.work_dir(project_id, work).exists():
         work += 1
     return work
 
@@ -204,7 +188,7 @@ def create_version(db: Session, project_id: int, source: str, note: str = "", wo
     number = (db.scalar(select(func.max(ScriptVersion.version)).where(
         ScriptVersion.project_id == project_id, ScriptVersion.work == work)) or 0) + 1
     filename = f"v{number}.json"
-    vdir = script_dir(project_id, work) / "versions"
+    vdir = project_files.versions_dir(project_id, work)
     vdir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(_working_path(project_id, work), vdir / filename)
     s = summary(ws)
@@ -230,7 +214,7 @@ def restore_version(db: Session, project_id: int, version_id: int, work: int = 1
     version = db.get(ScriptVersion, version_id)
     if version is None or version.project_id != project_id or version.work != work:
         raise ValueError("버전을 찾을 수 없습니다.")
-    path = script_dir(project_id, work) / "versions" / version.filename
+    path = project_files.version_file(project_id, work, version.filename)
     if not path.exists():
         raise ValueError("버전 파일이 없습니다.")
     create_version(db, project_id, SOURCE_BACKUP, f"v{version.version} 되돌리기 직전 자동 백업", work=work)
@@ -252,7 +236,7 @@ def _content(path: Path) -> dict | None:
 def is_saved_as(project_id: int, version: ScriptVersion, work: int = 1) -> bool:
     """지금 작업본 내용이 그 버전과 같은지. (다르면 그 버전 저장 이후 고친 내용이 있음)"""
     current = _content(_working_path(project_id, work))
-    return current is not None and current == _content(script_dir(project_id, work) / "versions" / version.filename)
+    return current is not None and current == _content(project_files.version_file(project_id, work, version.filename))
 
 
 def work_cards(db: Session, project_id: int, version_limit: int = 5) -> list[dict]:

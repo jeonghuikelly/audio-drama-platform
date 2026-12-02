@@ -22,7 +22,7 @@ from app.models.project import (
     Project,
 )
 from app.models.script_version import ScriptVersion
-from app.services import ai_job, audiobook_service, file_service, script_store, work_binding
+from app.services import ai_job, file_service, project_files, script_store, work_binding
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ def create_project(
         db.commit()
     except Exception:
         db.rollback()
-        file_service.remove_project_dir(project.id)
+        project_files.remove(project.id)
         raise
 
     db.refresh(project)
@@ -200,7 +200,7 @@ def replace_manuscript(db: Session, project: Project, file_obj, original_filenam
     try:
         backup = file_service.backup_manuscript(project.id, old_name)
     except OSError as exc:
-        (file_service.project_upload_dir(project.id) / stored_name).unlink(missing_ok=True)
+        file_service.discard(project.id, stored_name)
         raise file_service.FileValidationError(
             "지금 원고 파일이 다른 프로그램에서 열려 있어 교체하지 못했습니다. 닫은 뒤 다시 시도해 주세요.") from exc
     try:
@@ -209,9 +209,8 @@ def replace_manuscript(db: Session, project: Project, file_obj, original_filenam
         db.commit()
     except Exception:
         db.rollback()
-        (file_service.project_upload_dir(project.id) / stored_name).unlink(missing_ok=True)
-        if backup is not None:
-            backup.rename(file_service.project_upload_dir(project.id) / old_name)
+        file_service.discard(project.id, stored_name)
+        file_service.restore_manuscript(project.id, backup, old_name)
         raise
     db.refresh(project)
     logger.info("원고 교체: id=%s, %s → %s (이전 원고 백업: %s)", project.id, old_name, safe_name, backup)
@@ -233,7 +232,7 @@ def attach_manuscript(db: Session, project: Project, file_obj, original_filename
         db.commit()
     except Exception:
         db.rollback()
-        (file_service.project_upload_dir(project.id) / stored_name).unlink(missing_ok=True)
+        file_service.discard(project.id, stored_name)
         raise
 
     db.refresh(project)
@@ -268,7 +267,7 @@ def status_label(code: str) -> str:
 
 def type_locked(db: Session, project: Project) -> bool:
     """대본 작업을 이미 시작했으면 작품 유형(오디오드라마/오디오북)을 바꿀 수 없다."""
-    if audiobook_service.book_path(project.id).exists() or script_store.list_works(project.id):
+    if project_files.book_file(project.id).exists() or script_store.list_works(project.id):
         return True
     return ai_job.latest(db, ai_job.kind("convert"), project.id) is not None
 
@@ -304,7 +303,7 @@ def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
             continue
         # 1) 폴더를 한 번에 옮긴다. 실패하면 아무것도 바뀌지 않는다.
         try:
-            moved = file_service.detach_project_dir(project_id)
+            moved = project_files.detach_project(project_id)
         except OSError:
             logger.exception("작품 삭제 실패 (폴더를 옮기지 못함): id=%s, title=%r", project_id, title)
             result.failed.append(title)
@@ -320,13 +319,13 @@ def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
             db.rollback()
             logger.exception("작품 삭제 실패 (DB): id=%s, title=%r", project_id, title)
             try:
-                file_service.restore_project_dir(project_id, moved)
+                project_files.restore_project(project_id, moved)
             except OSError:
                 logger.exception("작품 폴더를 되돌리지 못했습니다: %s → id=%s", moved, project_id)
             result.failed.append(title)
             continue
         # 3) 옮겨 둔 폴더를 지운다.
-        file_service.purge_dir(moved)
+        project_files.purge(moved)
         logger.info("작품 삭제: id=%s, title=%r", project_id, title)
         result.deleted.append(title)
     return result

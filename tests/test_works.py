@@ -12,7 +12,7 @@ from app.database import SessionLocal
 from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_COMPLETED, JOB_RUNNING, ConversionJob
 from app.models.script_version import ScriptVersion
-from app.services import ai_converter, bible_service, conversion_service, file_service, script_store, work_binding
+from app.services import ai_converter, bible_service, conversion_service, project_files, script_store, work_binding
 from app.services.ai_converter import Usage
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import _docx, entry
@@ -217,7 +217,7 @@ def test_bible_uses_whole_project_script(client, project_ready, monkeypatch):  #
     db.close()
     ws2 = script_store.load_working(pid, 2)
     ws2.updated_at = "2999-01-01T00:00:00"  # 확실히 더 최근
-    path = script_store.script_dir(pid, 2) / "working.json"
+    path = project_files.work_dir(pid, 2) / "working.json"
     path.write_text(__import__("json").dumps(ws2.to_dict(), ensure_ascii=False), encoding="utf-8")
 
     combined = script_store.combined_script(pid, "설정 작품", order)
@@ -355,8 +355,8 @@ def test_apply_skips_or_rejects_jobs_without_result(client, two_works):
 def test_delete_job_records_with_its_work(client, two_works, upload_dir):
     """변환 #2 (→ 작업본 2) 기록을 지우면 작업본 2 도 통째로 지워진다. 작업본 1 과 캐시는 그대로."""
     pid = two_works
-    result_file = conversion_service.conversion_dir(pid) / _job_row(pid, 2).result_filename
-    cache_files = list((conversion_service.conversion_dir(pid) / "cache").glob("*.json"))
+    result_file = project_files.conversion_dir(pid) / _job_row(pid, 2).result_filename
+    cache_files = list((project_files.conversion_dir(pid) / "cache").glob("*.json"))
     assert result_file.exists() and cache_files
     page = client.get(f"/projects/{pid}").text
     # 확인 창에서 함께 지울 작업본·기록을 보여주기 위한 정보 (서버가 변환마다 계산)
@@ -372,7 +372,7 @@ def test_delete_job_records_with_its_work(client, two_works, upload_dir):
     assert not result_file.exists()  # 저장된 AI 결과는 지움
     assert all(f.exists() for f in cache_files)  # 캐시는 그대로 (다시 변환할 때 비용 절약)
     assert script_store.list_works(pid) == [1]  # 작업본 2 삭제, 작업본 1 은 그대로
-    assert not script_store.script_dir(pid, 2).exists()
+    assert not project_files.work_dir(pid, 2).exists()
     assert not list((upload_dir / str(pid)).glob(".deleting-*"))  # 옮겨 둔 폴더도 지움
     assert _versions(pid, 2) == [] and _versions(pid, 1) == [1]
     assert _titles(pid, 1) == ["1. 시작"]
@@ -493,14 +493,14 @@ def test_startup_purges_works_whose_records_were_deleted(client, two_works, uplo
     db.add(ConversionJob(project_id=pid, seq=3, work=2, status="failed", model="m", effort="medium"))
     db.commit()
     db.close()
-    other = script_store.script_dir(pid, 3)  # 변환 기록과 묶이지 않은 작업본 (예: 직접 만든 것)
+    other = project_files.work_dir(pid, 3)  # 변환 기록과 묶이지 않은 작업본 (예: 직접 만든 것)
     other.mkdir(parents=True)
-    (other / "working.json").write_text((script_store.script_dir(pid, 1) / "working.json").read_text(encoding="utf-8"),
+    (other / "working.json").write_text((project_files.work_dir(pid, 1) / "working.json").read_text(encoding="utf-8"),
                                         encoding="utf-8")
     (upload_dir / str(pid) / ".deleting-script-9-abcd").mkdir()  # 지우다 남은 폴더
 
     work_binding.purge_orphans()
-    file_service.purge_leftovers()
+    project_files.purge_leftovers()
     assert script_store.list_works(pid) == [1, 3]
     assert _versions(pid, 2) == [] and _job_row(pid, 3).deleted  # 작업본 2 에 넣으려던 실패 기록도 함께
     assert not list((upload_dir / str(pid)).glob(".deleting-*"))

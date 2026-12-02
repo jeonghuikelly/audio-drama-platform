@@ -13,7 +13,6 @@
 """
 import logging
 import re
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,7 +26,7 @@ from app.models.project import Project
 from app.models.script import Script
 from app.models.script_version import SOURCE_AI, ScriptVersion
 from app.models.work_binding import WorkBinding
-from app.services import ai_job, file_service, job_numbering, script_store
+from app.services import ai_job, job_numbering, project_files, script_store
 
 logger = logging.getLogger(__name__)
 
@@ -260,10 +259,10 @@ def _remove(db: Session, project: Project, works: set[int], jobs: list[Conversio
     moved: dict[int, Path | None] = {}
     try:
         for work in sorted(works):
-            moved[work] = _detach_work(project.id, work)
+            moved[work] = project_files.detach_work(project.id, work)
     except OSError as exc:
         for work, path in moved.items():
-            _restore_work(project.id, work, path)
+            project_files.restore_work(project.id, work, path)
         raise WorkBindingError(
             "작업본 파일이 다른 프로그램에서 열려 있어 삭제하지 못했습니다. 닫은 뒤 다시 시도해 주세요."
         ) from exc
@@ -274,38 +273,19 @@ def _remove(db: Session, project: Project, works: set[int], jobs: list[Conversio
                 db.execute(sql_delete(model).where(model.project_id == project.id, model.work == work))
         for job in jobs:
             if job.result_filename:
-                result_files.append(file_service.conversion_dir(project.id) / job.result_filename)
+                result_files.append(project_files.conversion_result(project.id, job.result_filename))
                 job.result_filename = None
             job.deleted = True  # 행은 남김 (속도 계산용). 번호는 남은 마지막 번호 + 1 로 다시 쓴다
         db.commit()
     except Exception:
         db.rollback()
         for work, path in moved.items():
-            _restore_work(project.id, work, path)
+            project_files.restore_work(project.id, work, path)
         raise
     for path in moved.values():
-        file_service.purge_dir(path)
+        project_files.purge(path)
     for path in result_files:
         path.unlink(missing_ok=True)
-
-
-def _detach_work(project_id: int, work: int) -> Path | None:
-    """작업본 폴더를 삭제 대기 이름으로 옮긴다. (작업본 목록에서 바로 빠짐) 폴더가 없으면 None.
-
-    파일이 다른 프로그램에서 열려 있으면 (Windows) OSError 가 나고, 이때는 아무것도 바뀌지 않는다.
-    """
-    source = script_store.script_dir(project_id, work)
-    if not source.exists():
-        return None
-    target = source.with_name(f"{file_service.DELETING_PREFIX}{source.name}-{uuid.uuid4().hex[:8]}")
-    source.rename(target)
-    return target
-
-
-def _restore_work(project_id: int, work: int, moved: Path | None) -> None:
-    """DB 정리가 실패했을 때 옮겨 둔 작업본 폴더를 되돌린다."""
-    if moved is not None:
-        moved.rename(script_store.script_dir(project_id, work))
 
 
 # ---------------------------------------------------------------- 예전 기록 옮기기

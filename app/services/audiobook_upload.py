@@ -16,7 +16,7 @@ from datetime import datetime
 import openpyxl
 
 from app import config
-from app.services import audiobook_script, audiobook_service, audiobook_xlsx
+from app.services import audiobook_script, audiobook_service, audiobook_xlsx, project_files
 from app.services.audiobook_script import KIND_BLANK, KIND_HEADING, KIND_SENTENCE, BookLine
 from app.services.audiobook_service import AudiobookError
 
@@ -29,8 +29,7 @@ FLAG_USER = "marked_by_user"
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
-def _pending_path(project_id: int):
-    return audiobook_service.book_dir(project_id) / "pending_upload.json"
+_pending_path = project_files.audiobook_pending_upload
 
 
 def _cell_text(value) -> str:

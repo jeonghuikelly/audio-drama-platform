@@ -1,6 +1,6 @@
 """오디오북 대본: 만들기·저장·파일 분할·XLSX/ZIP 내려받기를 화면(router)과 연결한다.
 
-저장 위치: data/uploads/{작품 id}/audiobook/book.json  (다시 만들 때 이전 파일은 backup/ 에 보관)
+저장 위치: 작품 폴더의 audiobook/book.json  (다시 만들 때 이전 파일은 backup/ 에 보관, 경로는 project_files)
 AI 를 쓰지 않으므로 비용이 없다.
 """
 import io
@@ -13,7 +13,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from app.models.project import Project
-from app.services import audiobook_parser, audiobook_script, audiobook_xlsx, file_service, script_service
+from app.services import audiobook_parser, audiobook_script, audiobook_xlsx, project_files, script_service
 from app.services.audiobook_parser import FLAG_LABELS, HEADING
 from app.services.docx_parser import ManuscriptParseError
 
@@ -27,12 +27,7 @@ class AudiobookError(Exception):
     """사용자에게 보여줄 오류."""
 
 
-def book_dir(project_id: int) -> Path:
-    return file_service.project_upload_dir(project_id) / "audiobook"
-
-
-def book_path(project_id: int) -> Path:
-    return book_dir(project_id) / "book.json"
+book_path = project_files.book_file
 
 
 def load_book(project_id: int) -> dict | None:
@@ -64,7 +59,7 @@ def _backup(project_id: int, reason: str = "regenerate") -> Path | None:
     path = book_path(project_id)
     if not path.exists():
         return None
-    backup = book_dir(project_id) / "backup"
+    backup = project_files.book_backup_dir(project_id)
     backup.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     target = backup / f"book_{stamp}_{reason}.json"
@@ -78,7 +73,7 @@ def _backup(project_id: int, reason: str = "regenerate") -> Path | None:
 
 
 def list_backups(project_id: int, limit: int = 10) -> list[dict]:
-    folder = book_dir(project_id) / "backup"
+    folder = project_files.book_backup_dir(project_id)
     if not folder.exists():
         return []
     items = []
@@ -96,7 +91,7 @@ def restore_backup(project_id: int, name: str) -> dict:
     """백업으로 되돌린다. 지금 상태도 먼저 백업하므로 되돌리기를 다시 되돌릴 수 있다."""
     if not _BACKUP_NAME.match(name or ""):
         raise AudiobookError("백업 파일 이름이 올바르지 않습니다.")
-    source = book_dir(project_id) / "backup" / name
+    source = project_files.book_backup_dir(project_id) / name
     if not source.exists():
         raise AudiobookError("백업 파일을 찾을 수 없습니다.")
     try:

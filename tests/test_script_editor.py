@@ -5,7 +5,7 @@ import pytest
 from openpyxl import load_workbook
 
 from app.models.script import Episode, LineType, Script, ScriptLine, Special
-from app.services import ai_converter, script_store, xlsx_reader, xlsx_writer
+from app.services import ai_converter, project_files, script_store, xlsx_reader, xlsx_writer
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import FakeModel, _docx, entry
 
@@ -307,7 +307,7 @@ def test_legacy_result_migrated(client):
     res = client.post("/projects", data={"title": "이관", "description": ""},
                       files={"manuscript": ("원고.docx", _docx(), DOCX_MIME)}, follow_redirects=False)
     pid = int(res.headers["location"].split("/")[2].split("?")[0])
-    out = conversion_service.conversion_dir(pid)
+    out = project_files.conversion_dir(pid)
     out.mkdir(parents=True, exist_ok=True)
     (out / "job1.json").write_text(json.dumps({"script": sample_script().to_dict(), "characters": {}}), encoding="utf-8")
     db = SessionLocal()

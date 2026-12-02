@@ -23,7 +23,7 @@ from app.services import (
     ai_converter,
     ai_job,
     draft_builder,
-    file_service,
+    project_files,
     job_numbering,
     llm,
     script_service,
@@ -42,7 +42,6 @@ class ConversionStartError(Exception):
     """변환을 시작할 수 없는 이유 (사용자에게 표시)."""
 
 
-conversion_dir = file_service.conversion_dir
 
 
 def latest_completed_job(db: Session, project_id: int) -> ConversionJob | None:
@@ -64,7 +63,7 @@ def list_jobs(db: Session, project_id: int, limit: int = 50) -> list[ConversionJ
 
 def has_result(project_id: int, job: ConversionJob) -> bool:
     """작업본에 반영할 수 있는 결과가 있는지. (끝났고, 결과 파일에 화가 1개 이상)"""
-    if job.is_active or not job.result_filename or not (conversion_dir(project_id) / job.result_filename).exists():
+    if job.is_active or not job.result_filename or not project_files.conversion_result(project_id, job.result_filename).exists():
         return False
     return ai_job.summary(job).get("episodes", 1) > 0
 
@@ -167,7 +166,7 @@ def apply_results(db: Session, project: Project, seqs: list[int], target: str | 
     episodes: dict[str, Episode] = {}
     characters: dict = {}
     for job in usable:  # 오래된 것부터 → 같은 화는 나중 결과
-        payload = json.loads((conversion_dir(project.id) / job.result_filename).read_text(encoding="utf-8"))
+        payload = json.loads(project_files.conversion_result(project.id, job.result_filename).read_text(encoding="utf-8"))
         for ep in Script.from_dict(payload["script"]).episodes:
             episodes[ep.title] = ep
         characters.update(payload.get("characters", {}))
@@ -231,7 +230,7 @@ def _run(db: Session, job: ConversionJob, ctx: ai_job.Context) -> None:
     order_titles = [e.title for e in draft.episodes]
     try:
         result = ai_converter.convert_script(
-            draft, indexes, cache_dir=conversion_dir(project.id) / "cache",
+            draft, indexes, cache_dir=project_files.conversion_cache(project.id),
             on_progress=on_progress, should_stop=ctx.should_stop,
             on_chunk_start=on_chunk_start, on_chunk_done=on_chunk_done,
         )
@@ -275,9 +274,9 @@ KIND = ai_job.Kind(
 
 def _save_result_file(project_id: int, job: ConversionJob, result: ai_converter.ConversionResult) -> None:
     """AI 원본 결과 보관 (정확도 측정 도구 등에서 사용)."""
-    out_dir = conversion_dir(project_id)
+    out_dir = project_files.conversion_dir(project_id)
     out_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"job{job.id}.json"
+    filename = project_files.conversion_result_name(job.id)
     payload = {
         "script": result.script.to_dict(),
         "characters": result.registry.characters,
@@ -298,7 +297,7 @@ def migrate_legacy_results() -> None:
             job = latest_completed_job(db, project.id)
             if job is None or not job.result_filename:
                 continue
-            path = conversion_dir(project.id) / job.result_filename
+            path = project_files.conversion_result(project.id, job.result_filename)
             if not path.exists():
                 continue
             payload = json.loads(path.read_text(encoding="utf-8"))

@@ -4,7 +4,6 @@ import logging
 import shutil
 from datetime import datetime
 from io import BytesIO
-from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -21,7 +20,7 @@ from app.services import (
     ai_job,
     bible_generator,
     bible_xlsx,
-    file_service,
+    project_files,
     job_numbering,
     llm,
     script_service,
@@ -39,12 +38,7 @@ class BibleStartError(Exception):
 # ------------------------------------------------------------------ 저장
 
 
-def bible_dir(project_id: int) -> Path:
-    return file_service.project_upload_dir(project_id) / "bible"
-
-
-def _bible_path(project_id: int) -> Path:
-    return bible_dir(project_id) / "bible.json"
+_bible_path = project_files.bible_file
 
 
 def load_bible(project_id: int) -> Bible | None:
@@ -65,7 +59,7 @@ def save_bible(project_id: int, bible: Bible) -> None:
 
 def remove_backups(project_id: int) -> None:
     """다시 생성이 끝나면 백업은 두지 않는다 (예전 버전에서 남은 bible/backups/ 도 정리)."""
-    bdir = bible_dir(project_id) / "backups"
+    bdir = project_files.bible_old_backups(project_id)
     if bdir.exists():
         shutil.rmtree(bdir)
         logger.info("인물표 예전 백업 삭제: project=%s", project_id)
@@ -181,7 +175,7 @@ def _run(db: Session, job: BibleJob, ctx: ai_job.Context) -> None:
     try:
         result = bible_generator.generate(
             project.title, combined.script, manuscript, combined.characters,
-            cache_dir=bible_dir(project.id) / "cache", on_progress=on_progress, should_stop=ctx.should_stop,
+            cache_dir=project_files.bible_cache(project.id), on_progress=on_progress, should_stop=ctx.should_stop,
             on_step=on_step,
         )
     except bible_generator.BibleCancelled:
