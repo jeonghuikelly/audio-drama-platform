@@ -1,6 +1,6 @@
-"""인물표·장소표·줄거리/관계도 (차수별): 화면, 저장 API, 생성/중단, 백업 되돌리기, 다운로드.
+"""인물표·장소표·줄거리/관계도 (초안·최종): 화면, 저장 API, 생성/중단, 백업 되돌리기, 다운로드.
 
-주소의 stage(차수 저장 값 1·2·3·4·M)로 차수를 고른다. 화면은 stage 가 없으면 가장 나중 차수의 인물표.
+주소의 stage 로 고른다: 1 = 초안(1차 확정 대본), 4 = 최종(4차 확정 대본). 화면은 stage 가 없으면 최종, 없으면 초안.
 """
 import logging
 from urllib.parse import urlencode
@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.bible import Bible
 from app.routers.projects import _render_detail, _xlsx_response, templates
-from app.models.script_version import STAGES
 from app.services import ai_job, bible_service, project_service, stage_service
 from app.services.bible_service import BibleStartError
 from app.services.docx_parser import ManuscriptParseError
@@ -29,7 +28,8 @@ def _not_found(request: Request, message: str = "작품을 찾을 수 없습니�
 
 
 def _stage(stage: str) -> str:
-    return stage if stage in STAGES else STAGES[0]
+    """주소의 차수: 인물표는 초안(1)·최종(4)만. 그 밖(예전 2·3차·Master 인물표 포함)은 초안으로."""
+    return stage if stage in stage_service.BIBLE_KINDS else "1"
 
 
 @router.get("/projects/{project_id}/bible", response_class=HTMLResponse)
@@ -46,7 +46,9 @@ def bible_page(project_id: int, request: Request, stage: str = "", db: Session =
         "project": project,
         "stage": stage,
         "stage_label": stage_service.label(stage),
-        "tabs": [{"stage": s, "label": stage_service.label(s)} for s in have],
+        "kind": stage_service.bible_kind(stage),
+        "basis": stage_service.bible_basis(stage),
+        "tabs": [{"stage": s, "kind": stage_service.bible_kind(s), "basis": stage_service.bible_basis(s)} for s in have],
         "summary": bible_service.bible_summary(bible),
         "backups": bible_service.list_backups(project_id, stage),
         "restored": request.query_params.get("restored") == "1",
@@ -126,7 +128,7 @@ def generate(project_id: int, request: Request, stage: str = Form(""), confirm_o
     project = project_service.get_project(db, project_id)
     if project is None:
         return _not_found(request)
-    stage = stage or stage_service.current(db, project_id) or STAGES[0]  # 고르지 않으면 지금 차수
+    stage = stage or stage_service.default_bible_stage(db, project_id)  # 고르지 않으면 4차 확정 뒤 최종, 아니면 초안
     try:
         bible_service.start_generation(db, project, stage, confirm_overwrite=confirm_overwrite == "1")
     except (BibleStartError, ManuscriptParseError) as exc:

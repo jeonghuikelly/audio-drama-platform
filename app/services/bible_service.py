@@ -62,8 +62,17 @@ def save_bible(project_id: int, bible: Bible, stage: str) -> None:
 
 
 def stages_with_bible(project_id: int) -> list[str]:
-    """인물표가 있는 차수 (순서대로)."""
-    return [s for s in STAGES if project_files.bible_file(project_id, s).exists()]
+    """인물표(초안·최종)가 있는 차수 (순서대로). 예전에 만든 2·3차·Master 인물표는 숨긴다 (파일은 그대로)."""
+    return [s for s in stage_service.BIBLE_KINDS if project_files.bible_file(project_id, s).exists()]
+
+
+def reference(project_id: int) -> tuple[str, Bible] | None:
+    """대본 작업 때 참고할 인물표: 최종이 있으면 최종, 없으면 초안. 반환: (차수, 인물표)"""
+    for stage in ("4", "1"):
+        bible = load_bible(project_id, stage)
+        if bible is not None:
+            return stage, bible
+    return None
 
 
 def backup(project_id: int, stage: str, reason: str) -> Path | None:
@@ -202,19 +211,18 @@ def start_generation(db: Session, project: Project, stage: str, confirm_overwrit
     problem = llm.problem()
     if problem:
         raise BibleStartError(problem)
-    if stage not in STAGES:
-        raise BibleStartError("차수가 올바르지 않습니다.")
+    if stage not in stage_service.BIBLE_KINDS:
+        raise BibleStartError("인물표는 초안(1차 확정 뒤)과 최종(4차 확정 뒤)만 만듭니다.")
     if not script_store.list_works(project.id):
         raise BibleStartError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
-    name = stage_service.label(stage)
+    name, kind = stage_service.label(stage), stage_service.bible_kind(stage)
     if not stage_service.confirmed_versions(db, project.id, stage):
-        raise BibleStartError(f"{name} 확정이 없습니다. 인물표는 차수를 확정한 뒤 그 확정 대본으로 만듭니다."
-                              f" 먼저 대본 칸에서 [{name} 확정]을 해 주세요.")
+        raise BibleStartError(f"인물표 {kind}은 {name} 확정 대본으로 만듭니다. 먼저 대본 칸에서 [{name} 확정]을 해 주세요.")
     script_service.analyze(project)  # 원고가 없으면 ManuscriptParseError
     if reason := ai_job.blocking(db, project.id, "bible_start"):
         raise BibleStartError(reason)
     if load_bible(project.id, stage) is not None and not confirm_overwrite:
-        raise BibleStartError(f"이미 만든 {name} 인물표·장소표가 있습니다. 다시 만들려면"
+        raise BibleStartError(f"이미 만든 인물표 {kind}이 있습니다. 다시 만들려면"
                               " '다시 생성 (지금 내용은 백업 후 새 결과로 바뀜)'에 체크해 주세요.")
 
     job = BibleJob(project_id=project.id, seq=job_numbering.next_seq(db, BibleJob, project.id), work=WORK_ALL,

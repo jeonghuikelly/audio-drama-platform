@@ -127,7 +127,7 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 | `POST /projects/{id}/script/rename` | 배역명 일괄 변경 |
 | `POST /projects/{id}/script/versions` · `/versions/{vid}/restore` | 버전 저장 · 되돌리기 |
 | `POST /projects/{id}/bible/generate` · `/bible/cancel` | 인물표·장소표 생성 · 중단 |
-| `GET /projects/{id}/bible` · `GET/PUT /api/projects/{id}/bible` (`?stage=`) | 차수별 인물표 보기·수정 · 조회/저장 API |
+| `GET /projects/{id}/bible` · `GET/PUT /api/projects/{id}/bible` (`?stage=1` 초안 · `4` 최종) | 인물표 초안·최종 보기·수정 · 조회/저장 API |
 | `POST /projects/{id}/bible/restore` | 인물표 백업으로 되돌리기 |
 | `POST /projects/{id}/stage/confirm` | 차수 확정 (모든 작업본 → 'n차 확정' 버전) |
 | `GET /projects/{id}/manuscript/parts/{n}/docx` · `/pdf` · `POST …/parts/{n}/replace` | 원고 조각 내려받기 · 조각 교체 |

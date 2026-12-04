@@ -5,6 +5,7 @@
 - 확정 뒤에 고친 내용은 다음 차수의 초안이다. (대본 내려받기 파일명 SCver{차수})
 - 확정 체크리스트: 앱 밖 일(원작사 승인·캐스팅 …)을 확인한 결과를 버전 메모에 남긴다. 확정을 막지는 않는다.
 - AI 작업 중에는 확정하지 않는다. (잠금 규칙표 ai_job.RULES 'stage_confirm')
+- 인물표는 두 가지만: 초안(1차 확정 대본, 각색 전 검토용) · 최종(4차 확정 대본, 목소리 배정·녹음용). BIBLE_KINDS
 """
 import logging
 from dataclasses import dataclass, field
@@ -24,6 +25,9 @@ CHECKLIST: dict[str, tuple[str, ...]] = {
     "M": ("성우 최종 승인 (합성분)", "후반 반영"),
 }
 _FILE_LABELS = {"M": "Master"}  # 대본 파일명 SCver{…}: 1 ~ 4, Master
+# 인물표를 만드는 차수 → 화면 이름. 2·3차·Master 인물표는 만들지 않는다 (예전에 만든 것은 화면에서 숨김)
+BIBLE_KINDS: dict[str, str] = {"1": "초안", "4": "최종"}
+_BIBLE_BASIS = {"1": "1차 대본 기준", "4": "녹음 대본(4차) 기준"}
 
 
 class StageError(Exception):
@@ -128,6 +132,20 @@ def _checklist_note(stage: str, checked: list[str]) -> str:
         return ""
     marks = [("✓" if item in checked else "✗") + item for item in items]
     return " · 체크리스트 " + " ".join(marks)
+
+
+def bible_kind(stage: str) -> str:
+    """인물표 이름: 초안 / 최종."""
+    return BIBLE_KINDS.get(stage, label(stage))
+
+
+def bible_basis(stage: str) -> str:
+    return _BIBLE_BASIS.get(stage, f"{label(stage)} 대본 기준")
+
+
+def default_bible_stage(db: Session, project_id: int) -> str:
+    """인물표 생성 기본 선택: 4차를 확정했으면 최종, 아니면 초안."""
+    return "4" if confirmed_versions(db, project_id, "4") else "1"
 
 
 def file_label(db: Session, project_id: int, work: int) -> str:

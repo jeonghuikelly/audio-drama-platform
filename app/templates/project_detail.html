@@ -427,8 +427,9 @@
 
 <section class="card" id="bible">
   <h2>인물표 · 장소표 · 줄거리/관계도</h2>
-  <p class="hint"><strong>차수를 확정한 뒤</strong> 그 차수의 확정 대본(모든 작업본의 확정 버전을 모은 것)으로 만들고, 차수마다 따로 보관합니다
-    (1차·3차·4차 cast chart). AI가 화별 정보를 모은 뒤 작품 전체로 정리합니다. 같은 화가 여러 작업본에 있으면 가장 최근에 고친 작업본의 것을 씁니다.
+  <p class="hint">두 번 만듭니다. <strong>초안</strong>은 [1차 확정] 뒤 1차 대본(각색 전, 원작 그대로)으로 — 2·3차 각색 전에 원작의 인물·장소를 검토하는 용도,
+    <strong>최종</strong>은 [4차 확정] 뒤 녹음 대본으로 — 목소리 배정·녹음 용도. 최종을 만들어도 초안은 그대로 남습니다.
+    기준은 그 차수의 확정 대본(모든 작업본의 확정 버전을 모은 것)이고, AI가 화별 정보를 모은 뒤 작품 전체로 정리합니다. 같은 화가 여러 작업본에 있으면 가장 최근에 고친 작업본의 것을 씁니다.
     대사가 있는 배역만 인물표에 넣고, 원문 인용은 원고에 실제로 있는 문장만 남깁니다. 다시 생성하면 지금 내용은 백업됩니다.</p>
 
   {% if bible_job %}
@@ -437,7 +438,7 @@
       <div class="job-head">
         <strong>최근 생성 #{{ bible_job.seq }}</strong>
         <span class="badge badge-job-{{ bible_job.status }}">{{ bible_job.status_label }}</span>
-        <span class="muted">{% if bible_job.stage %}{{ stage_label(bible_job.stage) }} 확정 대본 기준{% elif bible_job.work %}작업본 {{ bible_job.work }} 기준{% else %}작품 전체 대본 기준{% endif %} · {{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
+        <span class="muted">{% if bible_job.stage %}인물표 {{ bible_kind(bible_job.stage) }} · {{ stage_label(bible_job.stage) }} 확정 대본 기준{% elif bible_job.work %}작업본 {{ bible_job.work }} 기준{% else %}작품 전체 대본 기준{% endif %} · {{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
         {% if bible_job.can_cancel %}
           <form method="post" action="/projects/{{ project.id }}/bible/cancel" class="inline-form"
                 onsubmit="return confirm('지금 진행 중인 단계가 끝나면 멈춥니다. 중단할까요?');">
@@ -464,7 +465,7 @@
   {% for b in bibles if b.summary %}{% set bs = b.summary %}
     <div class="draft-box">
       <div>
-        <strong>{{ b.label }} 인물표</strong> · 인물 {{ bs.characters }}명 ({{ bs.groups }}개 분류) · 장소 {{ bs.places }}곳 · 관계 {{ bs.relations }}개
+        <strong>인물표 {{ b.kind }}</strong> <span class="muted">{{ b.basis }}</span> · 인물 {{ bs.characters }}명 ({{ bs.groups }}개 분류) · 장소 {{ bs.places }}곳 · 관계 {{ bs.relations }}개
         <p class="hint">대상 화 {{ bs.episodes }}개 · 마지막 변경 {{ bs.updated_at|replace("T", " ") }}
           {% if bs.pre_stage %}· <span class="mark-yellow">차수 확정 전에 만든 인물표</span>{% endif %}</p>
         {% if b.outdated %}<p class="hint"><span class="mark-yellow">만든 뒤 {{ b.label }}를 다시 확정했습니다.</span>
@@ -482,15 +483,20 @@
   {% elif not works %}
     <p class="muted">먼저 AI 대본 변환으로 작업본 대본을 만들어 주세요.</p>
   {% elif not bible_stages %}
-    <p class="muted">먼저 위 대본 칸에서 <a href="#stage">[1차 확정]</a>을 해 주세요. 인물표는 확정한 차수의 대본으로 만듭니다.</p>
+    <p class="muted">먼저 위 대본 칸에서 <a href="#stage">[1차 확정]</a>을 해 주세요. 인물표 초안은 1차 확정 대본으로 만듭니다.</p>
   {% elif not (bible_job and bible_job.is_active) and not (job and job.is_active) %}
     <form class="form convert-form" method="post" action="/projects/{{ project.id }}/bible/generate"
-          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 고른 차수의 확정 대본으로 생성할까요?');">
-      {% for b in bible_stages %}{% set src = b.source %}
-        <label class="check"><input type="radio" name="stage" value="{{ b.stage }}" {% if loop.last %}checked{% endif %}>
-          <strong>{{ b.label }}</strong> 확정 대본 — 화 {{ src.episodes }}개
+          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 고른 인물표(초안/최종)를 그 확정 대본으로 생성할까요?');">
+      {% for b in bibles %}{% set src = b.source %}
+        {% if b.confirmed %}
+        <label class="check"><input type="radio" name="stage" value="{{ b.stage }}" {% if b.default %}checked{% endif %}>
+          <strong>{{ b.kind }}</strong> — {{ b.label }} 확정 대본 화 {{ src.episodes }}개
           <span class="hint">({% for w, titles in src.by_work.items() %}작업본 {{ w }}에서 {{ titles|length }}개{% if not loop.last %} · {% endif %}{% endfor %})</span>
           {% if b.summary %}<span class="muted">· 이미 있음</span>{% endif %}</label>
+        {% else %}
+        <label class="check muted"><input type="radio" name="stage" value="{{ b.stage }}" disabled>
+          <strong>{{ b.kind }}</strong> — {{ b.label }} 확정 뒤에 만들 수 있습니다</label>
+        {% endif %}
       {% endfor %}
       {% if bible_stages|selectattr("summary")|list %}
         <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">

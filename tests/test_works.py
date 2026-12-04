@@ -230,7 +230,7 @@ def test_bible_uses_whole_project_script(client, project_ready, monkeypatch):  #
     assert "작업본 2에서" not in page  # 1차 확정 뒤에 만든 작업본 2는 아직 1차 확정 대본에 없음
     confirm_stage(client, pid, "1")  # 1차 다시 확정 → 작업본 2 포함
     page = client.get(f"/projects/{pid}").text
-    assert "확정 대본 — 화 3개" in page and "작업본 1에서 2개 · 작업본 2에서 1개" in page
+    assert "1차 확정 대본 화 3개" in page and "작업본 1에서 2개 · 작업본 2에서 1개" in page
     ws1 = script_store.load_working(pid, 1)  # 확정 뒤에 고친 내용은 인물표에 들어가지 않음
     ws1.characters["확정 뒤 배역"] = {"description": "x"}
     script_store.save_working(pid, ws1, 1)

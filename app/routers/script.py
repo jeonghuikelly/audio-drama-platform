@@ -14,7 +14,8 @@ from app.database import get_db
 from app.models.script import LineType, ScriptLine, Special
 from app.models.script_version import SOURCE_WEB
 from app.routers.projects import _xlsx_response, templates
-from app.services import ai_job, conversion_service, project_service, script_store, script_upload, work_binding
+from app.services import (ai_job, bible_service, conversion_service, project_service, script_store, script_upload,
+                          stage_service, work_binding)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -24,6 +25,21 @@ MAX_TEXT_LEN = 10000
 MAX_FIELD_LEN = 500
 
 NO_WORKING = "작업본 대본이 없습니다. 먼저 작품 상세 화면에서 AI 대본 변환을 실행해 주세요."
+
+
+def _bible_ref(project_id: int) -> dict:
+    """대본 작업 때 참고할 인물표: 최종이 있으면 최종, 없으면 초안 (각색하며 원작의 인물을 확인).
+
+    links: 볼 수 있는 인물표 링크 (최종이 앞), kind: 기준 이름, descriptions: 배역명 → 인물 설명
+    """
+    links = [{"stage": s, "kind": stage_service.bible_kind(s)}
+             for s in reversed(bible_service.stages_with_bible(project_id))]
+    ref = bible_service.reference(project_id)
+    if ref is None:
+        return {"links": links, "kind": "", "descriptions": {}}
+    stage, bible = ref
+    return {"links": links, "kind": stage_service.bible_kind(stage),
+            "descriptions": {c.name: c.description or "(설명 없음)" for c in bible.characters}}
 
 
 def _not_found(request: Request, message: str = "작품을 찾을 수 없습니다."):
@@ -74,6 +90,7 @@ def script_editor(project_id: int, request: Request, work: int = 1, db: Session 
         "review_items": script_store.review_items(ws),
         "line_types": [t.value for t in LineType],
         "specials": [s.value for s in Special],
+        "bible_ref": _bible_ref(project_id),
     })
 
 
@@ -88,6 +105,7 @@ def character_list(project_id: int, request: Request, work: int = 1, db: Session
     return templates.TemplateResponse(request, "script_characters.html", {
         "project": project, "work": work, "work_qs": urlencode(_work_query(work)),
         "characters": script_store.character_stats(ws),
+        "bible_ref": _bible_ref(project_id),
         "msg": request.query_params.get("msg", ""), "error": request.query_params.get("error", ""),
     })
 

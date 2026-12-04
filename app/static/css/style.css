@@ -293,3 +293,4 @@ label.check.inline-check { margin: 0; font-size: 12px; white-space: nowrap; alig
 .parts-table { margin: 12px 0; }
 .parts-table .inline-form { display: flex; gap: 6px; align-items: center; margin: 0; }
 .parts-table input[type=file] { font-size: 12px; max-width: 220px; }
+.has-tip { cursor: help; text-decoration: underline dotted; }

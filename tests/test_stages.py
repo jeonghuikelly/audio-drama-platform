@@ -158,19 +158,55 @@ def test_bible_per_stage_needs_confirm_and_keeps_backups(client, project_ready):
                       follow_redirects=False)
     assert "error=" in bad.headers["location"]
 
-    # 2·3차 확정 → 3차 인물표는 따로, 1차 인물표는 그대로
+    # 2·3차 각색: 2·3차 인물표는 만들지 않음, 초안을 보며 대본 수정 (배역 목록에 초안 설명·'초안에 없음')
     for stage in ("2", "3"):
         confirm_stage(client, pid, stage)
-    client.post(f"/projects/{pid}/bible/generate", data={"stage": "3"})
-    assert bible_service.stages_with_bible(pid) == ["1", "3"]
-    assert bible_service.load_bible(pid, "1").characters[0].description == "사람이 고친 설명"
-    page = client.get(f"/projects/{pid}/bible").text  # 차수를 고르지 않으면 가장 나중 차수
-    assert "<h1>3차 인물표" in page and "1차 인물표</a>" in page and "3차 인물표</a>" in page
-    dl = client.get(f"/projects/{pid}/bible.xlsx?stage=3")
-    assert "3차 인물표&장소표" in unquote(dl.headers["content-disposition"])
+    res = client.post(f"/projects/{pid}/bible/generate", data={"stage": "3"})
+    assert res.status_code == 400 and "초안(1차 확정 뒤)과 최종(4차 확정 뒤)만" in res.text
     detail = client.get(f"/projects/{pid}").text
-    assert "<strong>1차 인물표</strong>" in detail and "<strong>3차 인물표</strong>" in detail
-    assert "<strong>1차</strong> 확정 대본 — 화 3개" in detail and "<strong>3차</strong> 확정 대본" in detail
+    assert "<strong>인물표 초안</strong>" in detail and "4차 확정 뒤에 만들 수 있습니다" in detail
+    assert 'name="stage" value="1" checked' in detail  # 4차 확정 전 기본은 초안
+    kept = bible_service.load_bible(pid, "1").characters[0].name
+    client.post(f"/projects/{pid}/script/rename", data={"old": kept, "new": "각색 새 배역"})
+    chars = client.get(f"/projects/{pid}/script/characters").text
+    assert "인물표 초안</th>" in chars and "초안에 없음" in chars and "초안 인물표 보기" in chars
+    others = [c for c in bible_service.load_bible(pid, "1").characters if c.name != kept]
+    assert others  # 가짜 생성 결과에 배역이 둘 이상
+    tip = f'title="초안: {others[0].description or "(설명 없음)"}">{others[0].name}</strong>'
+    assert tip in chars  # 배역 이름에 마우스를 올리면 초안 설명
+    assert "초안 인물표 보기" in client.get(f"/projects/{pid}/script").text
+
+    # 4차 확정 → 최종은 따로, 초안은 그대로 / 기본 선택·보기·툴팁 기준은 최종
+    confirm_stage(client, pid, "4")
+    detail = client.get(f"/projects/{pid}").text
+    assert 'name="stage" value="4" checked' in detail
+    assert client.post(f"/projects/{pid}/bible/generate", follow_redirects=False).status_code == 303  # 고르지 않으면 최종
+    assert bible_service.stages_with_bible(pid) == ["1", "4"]
+    assert bible_service.load_bible(pid, "1").characters[0].description == "사람이 고친 설명"
+    page = client.get(f"/projects/{pid}/bible").text  # 고르지 않으면 최종
+    assert "— 최종 <span" in page and ">초안</a>" in page and ">최종</a>" in page
+    dl = client.get(f"/projects/{pid}/bible.xlsx?stage=4")
+    assert "4차 인물표&장소표" in unquote(dl.headers["content-disposition"])  # 파일명은 제작 문서 관례대로
+    detail = client.get(f"/projects/{pid}").text
+    assert "<strong>인물표 초안</strong>" in detail and "<strong>인물표 최종</strong>" in detail
+    chars = client.get(f"/projects/{pid}/script/characters").text
+    assert "인물표 최종</th>" in chars and "최종 인물표 보기" in chars and "초안 인물표 보기" in chars
+
+
+def test_old_stage_bibles_are_hidden(client, project_ready):  # noqa: F811
+    """지난 버전에서 만든 2·3차·Master 인물표는 화면·API 에서 숨긴다 (파일은 그대로)."""
+    pid = project_ready
+    client.post(f"/projects/{pid}/bible/generate", data={"stage": "1"})
+    old = project_files.bible_file(pid, "3")
+    old.parent.mkdir(parents=True)
+    data = json.loads(project_files.bible_file(pid, "1").read_text(encoding="utf-8"))
+    data["note"] = "예전 3차 인물표"
+    old.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert bible_service.stages_with_bible(pid) == ["1"]
+    assert "예전 3차" not in client.get(f"/projects/{pid}/bible?stage=3").text
+    assert client.get(f"/api/projects/{pid}/bible?stage=3").json()["note"] != "예전 3차 인물표"
+    assert "3차" not in client.get(f"/projects/{pid}/bible").text.split("<nav")[1].split("</nav>")[0]
+    assert old.exists()
 
 
 def test_bible_page_before_any_confirm(client, two_works):  # noqa: F811
@@ -178,7 +214,7 @@ def test_bible_page_before_any_confirm(client, two_works):  # noqa: F811
     page = client.get(f"/projects/{pid}").text
     assert "먼저 위 대본 칸에서" in page and "/bible/generate" not in page
     res = client.post(f"/projects/{pid}/bible/generate")
-    assert res.status_code == 400 and "1차 확정이 없습니다" in res.text
+    assert res.status_code == 400 and "인물표 초안은 1차 확정 대본으로 만듭니다" in res.text
 
 
 def test_legacy_bible_moves_to_first_stage(client, project_ready):  # noqa: F811

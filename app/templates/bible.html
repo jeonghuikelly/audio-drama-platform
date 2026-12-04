@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block title %}{{ stage_label }} 인물표·장소표 - {{ project.title }}{% endblock %}
+{% block title %}인물표 {{ kind }} - {{ project.title }}{% endblock %}
 {% block main_class %}container-wide{% endblock %}
 {% block content %}
 <p><a href="/projects/{{ project.id }}">&larr; {{ project.title }}</a></p>
 
 <div class="page-head">
-  <h1>{{ stage_label }} 인물표 · 장소표 · 줄거리/관계도</h1>
+  <h1>인물표 · 장소표 · 줄거리/관계도 — {{ kind }} <span class="muted small-text">{{ basis }}</span></h1>
   <div class="btn-row">
     <span id="dirty-indicator" class="dirty hidden">저장하지 않은 변경 있음</span>
     <button class="btn btn-primary" id="save-btn" type="button" disabled>저장</button>
@@ -13,10 +13,10 @@
   </div>
 </div>
 
-<nav class="tabs stage-tabs" aria-label="차수">
+<nav class="tabs stage-tabs" aria-label="초안·최종">
   {% for t in tabs %}
     <a class="tab{% if t.stage == stage %} active{% endif %}" href="/projects/{{ project.id }}/bible?stage={{ t.stage }}"
-       {% if t.stage == stage %}aria-current="page"{% endif %}>{{ t.label }} 인물표</a>
+       {% if t.stage == stage %}aria-current="page"{% endif %} title="{{ t.basis }}">{{ t.kind }}</a>
   {% endfor %}
 </nav>
 {% if summary.pre_stage %}<div class="alert alert-warn">차수 확정 전에 (작업 중 대본으로) 만든 인물표입니다. 1차 확정 뒤 다시 생성하면 확정 대본 기준이 됩니다.</div>{% endif %}
@@ -76,7 +76,7 @@
 
 {% if backups %}
 <details class="card version-list">
-  <summary><strong>백업</strong> {{ backups|length }}개 — 다시 생성·되돌리기 직전의 {{ stage_label }} 인물표</summary>
+  <summary><strong>백업</strong> {{ backups|length }}개 — 다시 생성·되돌리기 직전의 인물표 {{ kind }}</summary>
   <ul class="hint">
     {% for b in backups %}
       <li>{{ b.at }} · {{ b.reason }}

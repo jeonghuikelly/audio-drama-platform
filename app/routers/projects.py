@@ -37,6 +37,7 @@ templates.env.globals["APP_NAME"] = config.APP_NAME
 templates.env.globals["MAX_UPLOAD_SIZE_MB"] = config.MAX_UPLOAD_SIZE_MB
 templates.env.globals["MAX_SOURCE_SIZE_MB"] = config.MAX_SOURCE_SIZE_MB
 templates.env.globals["SPLIT_SIZE_MB"] = config.SPLIT_SIZE_MB
+templates.env.globals["bible_kind"] = stage_service.bible_kind
 templates.env.globals["TITLE_MAX_LENGTH"] = config.TITLE_MAX_LENGTH
 templates.env.globals["DESCRIPTION_MAX_LENGTH"] = config.DESCRIPTION_MAX_LENGTH
 
@@ -260,17 +261,17 @@ def _render_detail(
 
 
 def _bible_rows(db: Session, project, order: list[str]) -> list[dict]:
-    """차수마다 인물표 칸: 인물표가 있거나 확정한 차수만. 기준 대본(확정 버전) 요약과 '다시 확정됨' 여부."""
+    """인물표 칸: 초안(1차)·최종(4차). 확정했으면 기준 대본(확정 버전) 요약과 '다시 확정됨' 여부."""
     have = set(bible_service.stages_with_bible(project.id))
     confirmed = set(stage_service.confirmed_stages(db, project.id))
+    default = stage_service.default_bible_stage(db, project.id)
     rows = []
-    for stage in STAGES:
-        if stage not in have and stage not in confirmed:
-            continue
+    for stage in stage_service.BIBLE_KINDS:
         bible = bible_service.load_bible(project.id, stage) if stage in have else None
         combined = bible_service.stage_script(db, project, stage, order) if stage in confirmed else None
         rows.append({
-            "stage": stage, "label": stage_service.label(stage), "confirmed": stage in confirmed,
+            "stage": stage, "label": stage_service.label(stage), "kind": stage_service.bible_kind(stage),
+            "basis": stage_service.bible_basis(stage), "confirmed": stage in confirmed, "default": stage == default,
             "summary": bible_service.bible_summary(bible),
             "source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화
             "outdated": bible_service.is_outdated(db, project.id, stage, bible),  # 만든 뒤 그 차수를 다시 확정함

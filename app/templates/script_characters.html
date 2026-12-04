@@ -3,21 +3,28 @@
 {% block content %}
 {% set q = ("?" ~ work_qs) if work_qs else "" %}
 <p><a href="/projects/{{ project.id }}/script{{ q }}">&larr; 대본 검증·수정 (작업본 {{ work }})</a></p>
-<h1>배역 목록 — 작업본 {{ work }}</h1>
+<div class="page-head">
+  <h1>배역 목록 — 작업본 {{ work }}</h1>
+  <div class="btn-row">{% for b in bible_ref.links %}<a class="btn{% if not loop.first %} btn-small{% endif %}" href="/projects/{{ project.id }}/bible?stage={{ b.stage }}" target="_blank" rel="noopener">{{ b.kind }} 인물표 보기</a>{% endfor %}</div>
+</div>
 
 {% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 <p class="hint">대본에서 대사·속마음이 있는 배역입니다. <span class="mark-yellow">비슷한 이름</span>은 같은 사람일 수 있으니 확인해 보세요.
   이름을 바꾸면 이 작업본 전체에 일괄 적용됩니다. (같은 이름으로 바꾸면 두 배역이 합쳐집니다)</p>
+{% if bible_ref.kind %}<p class="hint">'인물표 {{ bible_ref.kind }}' 칸: 배역에 마우스를 올리면 인물표 {{ bible_ref.kind }}의 인물 설명이 보입니다.
+  <span class="mark-yellow">{{ bible_ref.kind }}에 없음</span>은 각색하며 새로 생겼거나 이름이 바뀐 배역일 수 있습니다.</p>{% endif %}
 
 <div class="table-wrap">
   <table class="table char-table">
-    <thead><tr><th>배역</th><th>대사</th><th>추정(이름?)</th><th>등장 화</th><th>비슷한 이름</th><th>이름 바꾸기</th></tr></thead>
+    <thead><tr><th>배역</th>{% if bible_ref.kind %}<th>인물표 {{ bible_ref.kind }}</th>{% endif %}<th>대사</th><th>추정(이름?)</th><th>등장 화</th><th>비슷한 이름</th><th>이름 바꾸기</th></tr></thead>
     <tbody>
     {% for c in characters %}
       <tr>
-        <td><strong>{{ c.name }}</strong>{% if c.description %}<br><span class="muted small-text">{{ c.description }}</span>{% endif %}</td>
+        {% set ref = bible_ref.descriptions.get(c.name) %}
+        <td><strong {% if ref %}class="has-tip" title="{{ bible_ref.kind }}: {{ ref }}"{% endif %}>{{ c.name }}</strong>{% if c.description %}<br><span class="muted small-text">{{ c.description }}</span>{% endif %}</td>
+        {% if bible_ref.kind %}<td class="wrap">{% if ref %}<span class="has-tip muted small-text" title="{{ bible_ref.kind }}: {{ ref }}">{{ ref|truncate(40, True, "…") }}</span>{% else %}<span class="mark-yellow">{{ bible_ref.kind }}에 없음</span>{% endif %}</td>{% endif %}
         <td>{{ c.lines }}</td>
         <td>{% if c.uncertain %}<span class="mark-yellow">{{ c.uncertain }}</span>{% else %}0{% endif %}</td>
         <td class="wrap">{{ c.episodes|join(", ") }}</td>
@@ -33,7 +40,7 @@
         </td>
       </tr>
     {% else %}
-      <tr><td colspan="6" class="muted">배역이 없습니다.</td></tr>
+      <tr><td colspan="{{ 7 if bible_ref.kind else 6 }}" class="muted">배역이 없습니다.</td></tr>
     {% endfor %}
     </tbody>
   </table>

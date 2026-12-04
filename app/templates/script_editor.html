@@ -10,6 +10,7 @@
     {% if versions %}<span class="muted small-text">마지막 저장 v{{ versions[0].version }}</span>{% endif %}</h1>
   <div class="btn-row">
     <a class="btn" href="/projects/{{ project.id }}/script/characters{{ q }}">배역 목록</a>
+    {% for b in bible_ref.links %}<a class="btn{% if not loop.first %} btn-small{% endif %}" href="/projects/{{ project.id }}/bible?stage={{ b.stage }}" target="_blank" rel="noopener">{{ b.kind }} 인물표 보기</a>{% endfor %}
     <a class="btn" href="/projects/{{ project.id }}/script.xlsx{{ q }}">XLSX 다운로드</a>
   </div>
 </div>
