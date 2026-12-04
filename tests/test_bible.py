@@ -1,6 +1,7 @@
 """지시서 005: 인물표·장소표·줄거리/관계도 생성, 화면, XLSX, 검토 목록, 배역 목록.
 실제 Claude는 호출하지 않는다 (가짜 응답)."""
 import io
+from urllib.parse import unquote
 from collections import Counter
 
 import pytest
@@ -207,6 +208,14 @@ def _docx_bytes() -> bytes:
     return buf.getvalue()
 
 
+def confirm_stage(client, pid: int, stage: str, *checked: str):
+    res = client.post(f"/projects/{pid}/stage/confirm",
+                      data={"stage": stage, "confirm": "1", "checked": [f"{stage}:{c}" for c in checked]},
+                      follow_redirects=False)
+    assert res.status_code == 303, res.text[-500:]
+    return res
+
+
 @pytest.fixture()
 def project_ready(client, sync_jobs, monkeypatch):
     from app.database import SessionLocal
@@ -216,6 +225,7 @@ def project_ready(client, sync_jobs, monkeypatch):
     db = SessionLocal()
     script_store.merge_ai_result(db, pid, working_script(), ["1. 시작", "2. 끝", "외전 1. 과거"], {}, note="t")
     db.close()
+    confirm_stage(client, pid, "1")  # 인물표는 차수 확정 뒤에 만든다
     monkeypatch.setattr(ai_converter, "call_model", FakeBibleModel())
     return pid
 
@@ -230,16 +240,15 @@ def test_generate_flow(client, project_ready):
     # 이미 있으면 다시 생성 동의 필요
     res = client.post(f"/projects/{pid}/bible/generate")
     assert res.status_code == 400 and "다시 생성" in res.text
-    stale = project_files.bible_old_backups(pid)  # 예전 버전에서 남은 백업
-    stale.mkdir(parents=True, exist_ok=True)
-    (stale / "bible_20260101_000000.json").write_text("{}", encoding="utf-8")
     assert client.post(f"/projects/{pid}/bible/generate", data={"confirm_overwrite": "1"},
                        follow_redirects=False).status_code == 303
-    assert not stale.exists()  # 다시 생성이 끝나면 백업을 두지 않음
+    backups = bible_service.list_backups(pid, "1")  # 다시 생성 전 상태를 남김
+    assert len(backups) == 1 and backups[0]["reason"] == "다시 생성 전"
 
     assert client.get(f"/projects/{pid}/bible").status_code == 200
     dl = client.get(f"/projects/{pid}/bible.xlsx")
     assert dl.status_code == 200
+    assert "1차 인물표&장소표" in unquote(dl.headers["content-disposition"])
     assert load_workbook(io.BytesIO(dl.content))["인물표"]["C6"].value == "성진우"
 
 
@@ -251,7 +260,7 @@ def test_bible_api_save_and_validation(client, project_ready):
     data["relations"].append({"a": "성진우", "b": "이주희", "relation": "동료", "episodes": ["2. 끝"]})
     res = client.put(f"/api/projects/{pid}/bible", json=data)
     assert res.status_code == 200, res.text
-    saved = bible_service.load_bible(pid)
+    saved = bible_service.load_bible(pid, "1")
     assert saved.characters[0].description == "수정한 설명 <b>" and len(saved.relations) == 2
     assert saved.generated_at  # 생성 정보는 유지
 

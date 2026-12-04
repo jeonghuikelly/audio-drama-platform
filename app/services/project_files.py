@@ -2,14 +2,16 @@
 
   data/uploads/{작품 id}/
   ├── {무작위}.docx                원고 (PDF 로 올렸으면 변환한 Word)
-  ├── source/{무작위}.pdf           올린 PDF 원본
+  ├── source/{무작위}.pdf           올린 PDF 원본 (나눴어도 나누기 전 원본 하나)
+  ├── parts/{무작위}.pdf·.docx      원고 조각 (큰 원고를 나눈 것, 원고 자리에는 조각 Word 를 합친 것)
   ├── manuscript_backups/          원고 교체 전 원고
   │
   │   ── 오디오드라마 ──
   ├── conversion/job{id}.json      변환 결과   (+ cache/  구간별 AI 응답)
   ├── script/                      작업본 1    (working.json, versions/v{n}.json, pending_upload.json)
   ├── script-2/, script-3/ …       작업본 2, 3 … (같은 구조)
-  ├── bible/bible.json             인물표      (+ cache/, backups/ 예전 버전이 남긴 백업)
+  ├── bible/stage-{차수}/bible.json 차수별 인물표 (+ backups/ 다시 생성·되돌리기 전 백업), bible/cache/ 공용
+│                                (예전 bible/bible.json 은 서버 시작 때 stage-1 로 옮김)
   │
   │   ── 오디오북 ──
   ├── audiobook/book.json          오디오북 대본 (+ backup/, pending_upload.json)
@@ -53,6 +55,16 @@ def new_manuscript_name() -> str:
 
 def new_pdf_name() -> str:
     return f"source/{uuid.uuid4().hex}.pdf"
+
+
+def new_upload_name() -> str:
+    """나누기 전 큰 Word 를 잠시 두는 곳 (그림을 뺀 뒤 지움)."""
+    return f"source/{uuid.uuid4().hex}.docx"
+
+
+def new_part_name(ext: str) -> str:
+    """원고 조각 파일 ('.pdf' 조각 PDF, '.docx' 조각 Word)."""
+    return f"parts/{uuid.uuid4().hex}{ext}"
 
 
 def manuscript_backup_dir(project_id: int) -> Path:
@@ -137,7 +149,21 @@ def bible_dir(project_id: int) -> Path:
     return root(project_id) / "bible"
 
 
-def bible_file(project_id: int) -> Path:
+def bible_stage_dir(project_id: int, stage: str) -> Path:
+    return bible_dir(project_id) / f"stage-{stage}"
+
+
+def bible_file(project_id: int, stage: str) -> Path:
+    """차수별 인물표 (stage: 차수 저장 값 1·2·3·4·M)."""
+    return bible_stage_dir(project_id, stage) / "bible.json"
+
+
+def bible_backups(project_id: int, stage: str) -> Path:
+    return bible_stage_dir(project_id, stage) / "backups"
+
+
+def bible_legacy_file(project_id: int) -> Path:
+    """차수 구분 전의 인물표 (서버 시작 때 1차로 옮김)."""
     return bible_dir(project_id) / "bible.json"
 
 
@@ -146,7 +172,7 @@ def bible_cache(project_id: int) -> Path:
 
 
 def bible_old_backups(project_id: int) -> Path:
-    """예전 버전이 남긴 인물표 백업 폴더 (지금은 만들지 않고 정리만 함)."""
+    """예전 버전이 남긴 인물표 백업 폴더 (지금은 만들지 않고, 옮길 때 정리만 함)."""
     return bible_dir(project_id) / "backups"
 
 

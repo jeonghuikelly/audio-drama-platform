@@ -258,6 +258,13 @@ td.wrap { max-width: 260px; }
 .work-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .work-title { font-size: 16px; }
 .badge-modified { background: #fff7e0; color: #8a5a00; }
+
+/* 차수 확정 (오디오드라마): 차수 칸, 버전 목록의 'n차 확정' 표시, 인물표 화면의 차수 탭 */
+.stage-box { margin-bottom: 12px; }
+.badge-stage { background: #e8f0fe; color: #1d4ed8; }
+.stage-choice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 4px 0; }
+.stage-tabs { margin-bottom: 12px; }
+.stage-tabs .tab { text-decoration: none; color: inherit; }
 .target-choice { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
 .target-choice label.check { margin-top: 4px; }
 .work-switch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -281,3 +288,8 @@ label.check.inline-check { margin: 0; font-size: 12px; white-space: nowrap; alig
 /* 원고 교체 (수정한 Word 올리기) */
 .replace-manuscript { margin-top: 12px; }
 .replace-manuscript summary { cursor: pointer; }
+
+/* 원고 조각 */
+.parts-table { margin: 12px 0; }
+.parts-table .inline-form { display: flex; gap: 6px; align-items: center; margin: 0; }
+.parts-table input[type=file] { font-size: 12px; max-width: 220px; }

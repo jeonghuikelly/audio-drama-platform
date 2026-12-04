@@ -218,7 +218,7 @@ def download_script(project_id: int, request: Request, work: int = 1, db: Sessio
     if project is None:
         return _not_found(request)
     try:
-        data, filename = conversion_service.build_working_xlsx(project, work)
+        data, filename = conversion_service.build_working_xlsx(db, project, work)
     except FileNotFoundError as exc:
         return _not_found(request, str(exc))
     return _xlsx_response(data, filename, f"script_{project_id}_{work}.xlsx")

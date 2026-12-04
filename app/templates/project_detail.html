@@ -6,7 +6,7 @@
 
 {% if created %}<div class="alert alert-success">작품이 등록되었습니다.</div>{% endif %}
 {% if uploaded %}<div class="alert alert-success">원고가 업로드되었습니다.</div>{% endif %}
-{% if replaced %}<div class="alert alert-success">원고를 수정한 Word로 교체했습니다. 이전 원고는 백업해 두었습니다.</div>{% endif %}
+{% if replaced %}<div class="alert alert-success">{% if request.query_params.get("part") %}원고 조각 {{ request.query_params.get("part") }}을(를) 수정한 Word로 교체하고 합친 원고를 다시 만들었습니다. 이전 조각과 합친 원고는 백업해 두었습니다.{% else %}원고를 수정한 Word로 교체했습니다. 이전 원고는 백업해 두었습니다.{% endif %}</div>{% endif %}
 {% if updated %}<div class="alert alert-success">작품 정보가 수정되었습니다.</div>{% endif %}
 {% for kind, message in notices %}<div class="alert alert-{{ kind }}" {% if kind == "error" %}role="alert"{% endif %}>{{ message }}</div>{% endfor %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
@@ -82,23 +82,49 @@
     {% endif %}
     <dt>저장 파일명</dt><dd><code>{{ project.stored_filename }}</code></dd>
     <dt>파일 크기</dt><dd>{{ file_size | filesize }}</dd>
+    {% if parts %}<dt>원고 조각</dt><dd>{{ parts|length }}개 — 큰 원고를 {{ SPLIT_SIZE_MB }}MB 이하로 나눴습니다. 원고는 조각을 순서대로 이어 붙인 <strong>합친 원고</strong>입니다.</dd>{% endif %}
   </dl>
+  {% if parts %}
+  <div class="table-wrap parts-table"><table class="table">
+    <thead><tr><th>조각</th><th>범위</th><th>크기</th><th>내려받기</th><th>교체 (수정한 Word)</th></tr></thead>
+    <tbody>
+    {% for p in parts %}
+      <tr>
+        <td>조각 {{ p.seq }}{% if p.replaced %} <span class="badge badge-modified">수정본</span>{% endif %}</td>
+        <td>{{ p.range_label }}</td>
+        <td>{{ p.size | filesize }}</td>
+        <td><a href="/projects/{{ project.id }}/manuscript/parts/{{ p.seq }}/docx">Word</a>
+          {% if p.pdf_stored %} · <a href="/projects/{{ project.id }}/manuscript/parts/{{ p.seq }}/pdf">PDF</a>{% endif %}</td>
+        <td>
+          <form class="inline-form" method="post" action="/projects/{{ project.id }}/manuscript/parts/{{ p.seq }}/replace"
+                enctype="multipart/form-data"
+                onsubmit="return confirm('조각 {{ p.seq }}을(를) 이 파일로 교체하고 합친 원고를 다시 만듭니다. 지금 조각과 합친 원고는 백업해 둡니다.\n진행할까요?');">
+            <input name="manuscript" type="file" accept=".docx" required>
+            <button class="btn btn-small" type="submit">교체</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
   {% if file_exists %}
   <div class="btn-row">
-    <a class="btn btn-primary" href="/projects/{{ project.id }}/manuscript/download">{% if project.from_pdf %}변환된 Word 다운로드{% else %}원고 Word 다운로드{% endif %}</a>
+    <a class="btn btn-primary" href="/projects/{{ project.id }}/manuscript/download">{% if parts %}합친 원고 Word 다운로드{% elif project.from_pdf %}변환된 Word 다운로드{% else %}원고 Word 다운로드{% endif %}</a>
   </div>
   {% if project.from_pdf %}
     <p class="hint">PDF에서 글자·문단만 옮긴 Word입니다. (쪽마다 구역, 인쇄된 줄은 줄바꿈, 큰 글자는 제목 스타일, 쪽 번호·머리말은 뺌)
       내려받아 Word에서 고친 뒤 아래에서 다시 올리면 원고가 그 수정본으로 바뀝니다.</p>
   {% endif %}
+  {% if not parts %}
   <details class="replace-manuscript" {% if project.from_pdf %}open{% endif %}>
     <summary><strong>원고 교체</strong> — 수정한 Word(DOCX) 올리기</summary>
     <form class="form" method="post" action="/projects/{{ project.id }}/manuscript/replace"
           enctype="multipart/form-data" data-upload-form
           onsubmit="return confirm('원고를 이 파일로 교체합니다. 지금 원고는 백업해 둡니다.{% if project.is_audiobook %}\n오디오북 대본은 새 원고로 다시 만들어집니다. (이전 대본·수정본 반영 내용은 백업){% else %}\n이미 만든 작업본은 그대로이고, 이후 원고 분석·AI 변환은 새 원고를 씁니다.{% endif %}\n진행할까요?');">
-      <div data-file-field data-ext=".docx" data-max-mb="{{ MAX_UPLOAD_SIZE_MB }}">
+      <div data-file-field data-ext=".docx" data-max-mb="{{ SPLIT_SIZE_MB }}">
         <input name="manuscript" type="file" accept=".docx" required data-file-input>
-        <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_UPLOAD_SIZE_MB }}MB · 지금 원고는 <code>manuscript_backups/</code> 에 보관됩니다.</p>
+        <p class="hint">.docx 파일만 가능 · 최대 {{ SPLIT_SIZE_MB }}MB · 지금 원고는 <code>manuscript_backups/</code> 에 보관됩니다.</p>
         <p class="file-name" data-file-name>선택된 파일 없음</p>
         <p class="alert alert-error hidden" data-file-error></p>
       </div>
@@ -106,13 +132,14 @@
     </form>
   </details>
   {% endif %}
+  {% endif %}
   {% else %}
   <p><span class="badge badge-registered">미업로드</span> 아직 원고가 등록되지 않았습니다.</p>
   <form class="form" method="post" action="/projects/{{ project.id }}/manuscript"
         enctype="multipart/form-data" data-upload-form>
-    <div data-file-field data-ext=".docx" data-max-mb="{{ MAX_UPLOAD_SIZE_MB }}">
+    <div data-file-field data-ext=".docx" data-max-mb="{{ MAX_SOURCE_SIZE_MB }}">
       <input name="manuscript" type="file" accept=".docx" required data-file-input>
-      <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_UPLOAD_SIZE_MB }}MB</p>
+      <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_SOURCE_SIZE_MB }}MB · {{ SPLIT_SIZE_MB }}MB 보다 크면 그림을 빼고, 그래도 크면 원고 조각으로 나눕니다.</p>
       <p class="file-name" data-file-name>선택된 파일 없음</p>
       <p class="alert alert-error hidden" data-file-error></p>
     </div>
@@ -287,6 +314,8 @@
         <span class="muted">·</span>
         <button class="btn btn-small btn-danger" type="submit" formaction="/projects/{{ project.id }}/convert/delete"
                 data-job-action="delete" disabled>기록 삭제</button>
+        {% if stages and stages.confirmed_works %}<label class="check inline-check" title="작업본 {{ stages.confirmed_works|join(', ') }}에 차수 확정 버전이 있습니다">
+          <input type="checkbox" name="allow_confirmed" value="1"> 확정 버전이 있는 작업본도 삭제</label>{% endif %}
         <span class="hint">여러 개를 고르면 하나의 버전으로 함께 반영되고, 같은 화는 나중 변환 결과가 들어갑니다.
           기록을 삭제하면 결과가 들어간 작업본(모든 버전·직접 수정 포함)과 그 작업본의 다른 기록도 함께 삭제됩니다.</span>
       </div>
@@ -324,6 +353,37 @@
 
 <section class="card" id="working-script">
   <h2>대본 (작업본)</h2>
+  {% for kind, text in stage_notices %}<div class="alert alert-{{ kind }}">{{ text }}</div>{% endfor %}
+  {% if works and stages %}
+    <div class="draft-box stage-box" id="stage">
+      <div>
+        <strong>차수</strong>
+        {% if stages.current %}<span class="badge badge-stage">{{ stages.current_label }} 확정</span>
+          <span class="muted">{{ stages.current_at.strftime("%m-%d %H:%M") }}</span>
+        {% else %}<span class="muted">아직 확정한 차수가 없습니다.</span>{% endif %}
+        {% if stages.history|length > 1 %}<span class="hint">· 기록: {% for h in stages.history %}{{ h.label }} {{ h.at.strftime("%m-%d") }}{% if not loop.last %} → {% endif %}{% endfor %}</span>{% endif %}
+        <p class="hint">차수: 1차 → 2차(해설 각색) → 3차(연출 각색) → 4차(녹음 대본) → Master. 확정하면 <strong>모든 작업본</strong>의 지금 내용을
+          작업본마다 'n차 확정' 버전으로 저장합니다. 다음 차수로만 나아가고, 지금 차수는 다시 확정할 수 있습니다.
+          확정 뒤 고친 내용은 다음 차수의 초안이며(내려받기 파일명 SCver{차수}), 인물표는 확정한 차수 기준으로 만듭니다.</p>
+        <form class="form stage-form" method="post" action="/projects/{{ project.id }}/stage/confirm">
+          {% for ch in stages.choices %}
+            <div class="stage-choice">
+              <label class="check"><input type="radio" name="stage" value="{{ ch.stage }}" {% if loop.last %}checked{% endif %}>
+                <strong>{{ ch.label }} 확정</strong>{% if ch.again %} <span class="muted">(다시 확정)</span>{% endif %}</label>
+              {% if ch.checklist %}
+                <span class="hint">확정 체크리스트 (확인한 것만 체크, 확정을 막지는 않음, 버전 메모에 남음):</span>
+                {% for item in ch.checklist %}<label class="check inline-check"><input type="checkbox" name="checked" value="{{ ch.stage }}:{{ item }}"> {{ item }}</label>{% endfor %}
+              {% endif %}
+            </div>
+          {% endfor %}
+          {% set review_total = works|sum(attribute="summary.review_needed") %}
+          {% if review_total %}<p class="hint"><span class="mark-yellow">검토 필요 {{ review_total }}행</span>이 남아 있습니다. 그대로 확정할 수 있습니다.</p>{% endif %}
+          <label class="check"><input type="checkbox" name="confirm" value="1"> 모든 작업본({{ works|length }}개)의 지금 내용을 확정 버전으로 저장</label>
+          <div class="actions-left"><button class="btn btn-primary" type="submit">차수 확정</button></div>
+        </form>
+      </div>
+    </div>
+  {% endif %}
   {% if works %}
     {% for c in works %}
     {% set s = c.summary %}
@@ -347,7 +407,8 @@
             <summary class="hint">저장된 버전 {{ c.versions|length }}개{% if c.latest %} · 마지막 v{{ c.latest.version }} ({{ c.latest.created_at.strftime("%m-%d %H:%M") }}){% endif %}</summary>
             <ul class="hint">
               {% for v in c.versions %}{% set vj = jobs_of.get(v.version) %}
-              <li>v{{ v.version }} · {% if vj %}변환 {{ vj }} 반영{% else %}{{ v.source_label }}{% if v.note and v.source == "web" %} ({{ v.note }}){% endif %}{% endif %} · {{ v.created_at.strftime("%m-%d %H:%M") }}</li>
+              <li>v{{ v.version }} · {% if v.stage %}<span class="badge badge-stage">{{ v.stage_label }} 확정</span>{% if "체크리스트" in v.note %} {{ v.note.split(" · ", 1)[1] }}{% endif %}
+                {% elif vj %}변환 {{ vj }} 반영{% else %}{{ v.source_label }}{% if v.note and v.source == "web" %} ({{ v.note }}){% endif %}{% endif %} · {{ v.created_at.strftime("%m-%d %H:%M") }}</li>
               {% endfor %}
             </ul>
           </details>
@@ -366,9 +427,9 @@
 
 <section class="card" id="bible">
   <h2>인물표 · 장소표 · 줄거리/관계도</h2>
-  <p class="hint">작품 단위로 하나만 만듭니다. <strong>지금까지 작업한 대본 전체</strong>(모든 작업본의 화를 모은 것)를 기준으로
-    AI가 화별 정보를 모은 뒤 작품 전체로 정리합니다. 같은 화가 여러 작업본에 있으면 가장 최근에 고친 작업본의 것을 씁니다.
-    대사가 있는 배역만 인물표에 넣고, 원문 인용은 원고에 실제로 있는 문장만 남깁니다.</p>
+  <p class="hint"><strong>차수를 확정한 뒤</strong> 그 차수의 확정 대본(모든 작업본의 확정 버전을 모은 것)으로 만들고, 차수마다 따로 보관합니다
+    (1차·3차·4차 cast chart). AI가 화별 정보를 모은 뒤 작품 전체로 정리합니다. 같은 화가 여러 작업본에 있으면 가장 최근에 고친 작업본의 것을 씁니다.
+    대사가 있는 배역만 인물표에 넣고, 원문 인용은 원고에 실제로 있는 문장만 남깁니다. 다시 생성하면 지금 내용은 백업됩니다.</p>
 
   {% if bible_job %}
     {% set bs = bible_job_summary %}
@@ -376,7 +437,7 @@
       <div class="job-head">
         <strong>최근 생성 #{{ bible_job.seq }}</strong>
         <span class="badge badge-job-{{ bible_job.status }}">{{ bible_job.status_label }}</span>
-        <span class="muted">{% if bible_job.work %}작업본 {{ bible_job.work }} 기준{% else %}작품 전체 대본 기준{% endif %} · {{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
+        <span class="muted">{% if bible_job.stage %}{{ stage_label(bible_job.stage) }} 확정 대본 기준{% elif bible_job.work %}작업본 {{ bible_job.work }} 기준{% else %}작품 전체 대본 기준{% endif %} · {{ bible_job.created_at.strftime("%m-%d %H:%M") }}</span>
         {% if bible_job.can_cancel %}
           <form method="post" action="/projects/{{ project.id }}/bible/cancel" class="inline-form"
                 onsubmit="return confirm('지금 진행 중인 단계가 끝나면 멈춥니다. 중단할까요?');">
@@ -400,36 +461,42 @@
     </div>
   {% endif %}
 
-  {% if bible %}
+  {% for b in bibles if b.summary %}{% set bs = b.summary %}
     <div class="draft-box">
       <div>
-        <strong>인물 {{ bible.characters }}명 ({{ bible.groups }}개 분류) · 장소 {{ bible.places }}곳 · 관계 {{ bible.relations }}개</strong>
-        <p class="hint">대상 화 {{ bible.episodes }}개 · 마지막 변경 {{ bible.updated_at|replace("T", " ") }}</p>
-        {% if bible_outdated %}<p class="hint"><span class="mark-yellow">만든 뒤 대본이 바뀌었습니다.</span>
+        <strong>{{ b.label }} 인물표</strong> · 인물 {{ bs.characters }}명 ({{ bs.groups }}개 분류) · 장소 {{ bs.places }}곳 · 관계 {{ bs.relations }}개
+        <p class="hint">대상 화 {{ bs.episodes }}개 · 마지막 변경 {{ bs.updated_at|replace("T", " ") }}
+          {% if bs.pre_stage %}· <span class="mark-yellow">차수 확정 전에 만든 인물표</span>{% endif %}</p>
+        {% if b.outdated %}<p class="hint"><span class="mark-yellow">만든 뒤 {{ b.label }}를 다시 확정했습니다.</span>
           다시 생성하면 바뀐 화만 AI가 다시 처리합니다. (바뀌지 않은 화는 캐시 사용)</p>{% endif %}
       </div>
       <div class="btn-row">
-        <a class="btn btn-primary" href="/projects/{{ project.id }}/bible">보기·수정하기</a>
-        <a class="btn" href="/projects/{{ project.id }}/bible.xlsx">XLSX 다운로드</a>
+        <a class="btn btn-primary" href="/projects/{{ project.id }}/bible?stage={{ b.stage }}">보기·수정하기</a>
+        <a class="btn" href="/projects/{{ project.id }}/bible.xlsx?stage={{ b.stage }}">XLSX 다운로드</a>
       </div>
     </div>
-  {% endif %}
+  {% endfor %}
 
   {% if backend_problem %}
     <div class="alert alert-warn">{{ backend_problem }}</div>
   {% elif not works %}
     <p class="muted">먼저 AI 대본 변환으로 작업본 대본을 만들어 주세요.</p>
+  {% elif not bible_stages %}
+    <p class="muted">먼저 위 대본 칸에서 <a href="#stage">[1차 확정]</a>을 해 주세요. 인물표는 확정한 차수의 대본으로 만듭니다.</p>
   {% elif not (bible_job and bible_job.is_active) and not (job and job.is_active) %}
-    {% set src = bible_source %}
     <form class="form convert-form" method="post" action="/projects/{{ project.id }}/bible/generate"
-          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 작품 전체 대본(화 {{ src.episodes }}개)으로 생성할까요?');">
-      <p class="hint">기준 대본: 화 <strong>{{ src.episodes }}개</strong>
-        — {% for w, titles in src.by_work.items() %}작업본 {{ w }}에서 {{ titles|length }}개 ({{ titles|join(", ") }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
-      {% if bible %}
+          onsubmit="return confirm('{{ ai.label }} — {{ "요금제 사용량이 차감됩니다." if ai.subscription else "API 비용이 발생합니다." }} 고른 차수의 확정 대본으로 생성할까요?');">
+      {% for b in bible_stages %}{% set src = b.source %}
+        <label class="check"><input type="radio" name="stage" value="{{ b.stage }}" {% if loop.last %}checked{% endif %}>
+          <strong>{{ b.label }}</strong> 확정 대본 — 화 {{ src.episodes }}개
+          <span class="hint">({% for w, titles in src.by_work.items() %}작업본 {{ w }}에서 {{ titles|length }}개{% if not loop.last %} · {% endif %}{% endfor %})</span>
+          {% if b.summary %}<span class="muted">· 이미 있음</span>{% endif %}</label>
+      {% endfor %}
+      {% if bible_stages|selectattr("summary")|list %}
         <label class="check"><input type="checkbox" name="confirm_overwrite" value="1">
-          다시 생성 (현재 내용은 새 결과로 바뀜, 이미 처리한 화는 다시 호출하지 않음)</label>
+          다시 생성 (지금 내용은 백업 후 새 결과로 바뀜, 이미 처리한 화는 다시 호출하지 않음)</label>
       {% endif %}
-      <div class="actions-left"><button class="btn btn-primary" type="submit">인물표·장소표 {{ "다시 " if bible }}생성</button></div>
+      <div class="actions-left"><button class="btn btn-primary" type="submit">인물표·장소표 생성</button></div>
     </form>
   {% endif %}
 </section>

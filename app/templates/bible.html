@@ -1,17 +1,27 @@
 {% extends "base.html" %}
-{% block title %}인물표·장소표 - {{ project.title }}{% endblock %}
+{% block title %}{{ stage_label }} 인물표·장소표 - {{ project.title }}{% endblock %}
 {% block main_class %}container-wide{% endblock %}
 {% block content %}
 <p><a href="/projects/{{ project.id }}">&larr; {{ project.title }}</a></p>
 
 <div class="page-head">
-  <h1>인물표 · 장소표 · 줄거리/관계도</h1>
+  <h1>{{ stage_label }} 인물표 · 장소표 · 줄거리/관계도</h1>
   <div class="btn-row">
     <span id="dirty-indicator" class="dirty hidden">저장하지 않은 변경 있음</span>
     <button class="btn btn-primary" id="save-btn" type="button" disabled>저장</button>
-    <a class="btn" href="/projects/{{ project.id }}/bible.xlsx">XLSX 다운로드</a>
+    <a class="btn" href="/projects/{{ project.id }}/bible.xlsx?stage={{ stage }}">XLSX 다운로드</a>
   </div>
 </div>
+
+<nav class="tabs stage-tabs" aria-label="차수">
+  {% for t in tabs %}
+    <a class="tab{% if t.stage == stage %} active{% endif %}" href="/projects/{{ project.id }}/bible?stage={{ t.stage }}"
+       {% if t.stage == stage %}aria-current="page"{% endif %}>{{ t.label }} 인물표</a>
+  {% endfor %}
+</nav>
+{% if summary.pre_stage %}<div class="alert alert-warn">차수 확정 전에 (작업 중 대본으로) 만든 인물표입니다. 1차 확정 뒤 다시 생성하면 확정 대본 기준이 됩니다.</div>{% endif %}
+{% if restored %}<div class="alert alert-success">백업한 인물표로 되돌렸습니다. (되돌리기 전 상태도 백업했습니다)</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 {% if locked %}<div class="alert alert-warn">생성이 진행 중입니다. 끝날 때까지 저장할 수 없습니다.</div>{% endif %}
 <p class="hint">인물 {{ summary.characters }}명 · 장소 {{ summary.places }}곳 · 관계 {{ summary.relations }}개 · 대상 화 {{ summary.episodes }}개
@@ -64,6 +74,22 @@
 </section>
 
 
-<script id="bible-config" type="application/json">{{ {"projectId": project.id, "locked": locked}|tojson }}</script>
+{% if backups %}
+<details class="card version-list">
+  <summary><strong>백업</strong> {{ backups|length }}개 — 다시 생성·되돌리기 직전의 {{ stage_label }} 인물표</summary>
+  <ul class="hint">
+    {% for b in backups %}
+      <li>{{ b.at }} · {{ b.reason }}
+        <form method="post" action="/projects/{{ project.id }}/bible/restore" class="inline-form"
+              onsubmit="return confirm('이 백업으로 되돌릴까요? 지금 내용은 먼저 백업합니다. (저장하지 않은 변경은 사라짐)');">
+          <input type="hidden" name="stage" value="{{ stage }}"><input type="hidden" name="name" value="{{ b.name }}">
+          <button class="btn btn-small" type="submit" {% if locked %}disabled{% endif %}>이 상태로 되돌리기</button>
+        </form></li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+
+<script id="bible-config" type="application/json">{{ {"projectId": project.id, "stage": stage, "locked": locked}|tojson }}</script>
 <script src="/static/js/bible.js"></script>
 {% endblock %}

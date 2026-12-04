@@ -53,6 +53,7 @@ async def lifespan(app: FastAPI):
     conversion_service.migrate_legacy_results()
     work_binding.purge_orphans()  # 변환 기록을 모두 지운 작업본 정리
     project_files.purge_leftovers()  # 작품 삭제 때 다 지우지 못한 폴더가 있으면 다시 지움
+    bible_service.migrate_legacy()  # 차수 구분 전 인물표(bible/bible.json) → 1차 인물표
     logger.info("서버 시작: DB=%s, 업로드 폴더=%s", config.DATABASE_PATH, config.UPLOAD_DIR)
     yield
     logger.info("서버 종료")

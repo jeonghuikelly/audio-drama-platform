@@ -46,20 +46,22 @@
   <textarea id="description" name="description" rows="5" maxlength="{{ DESCRIPTION_MAX_LENGTH }}"
             placeholder="작품 줄거리, 장르 등을 입력하세요.">{{ form.description }}</textarea>
 
-  <div data-file-field data-ext=".pdf" data-max-mb="{{ MAX_PDF_SIZE_MB }}">
+  <div data-file-field data-ext=".pdf" data-max-mb="{{ MAX_SOURCE_SIZE_MB }}">
     <label for="manuscript_pdf">원고 파일 (PDF)</label>
     <input id="manuscript_pdf" name="manuscript_pdf" type="file" accept=".pdf,application/pdf" data-file-input>
-    <p class="hint">.pdf 파일만 가능 · 최대 {{ MAX_PDF_SIZE_MB }}MB · 올리면 <strong>Word(DOCX)로 변환해 원고로 씁니다.</strong>
+    <p class="hint">.pdf 파일만 가능 · 최대 {{ MAX_SOURCE_SIZE_MB }}MB · 올리면 <strong>Word(DOCX)로 변환해 원고로 씁니다.</strong>
       등록 후 상세 화면에서 변환된 Word를 내려받아 고친 뒤 다시 올리면 원고가 그 수정본으로 바뀝니다.
-      (글자를 선택·복사할 수 있는 PDF만 가능, 스캔 이미지 PDF는 안 됨 · 쪽이 많으면 변환에 시간이 걸립니다)</p>
+      (글자를 선택·복사할 수 있는 PDF만 가능, 스캔 이미지 PDF는 안 됨 · 쪽이 많으면 변환에 시간이 걸립니다)<br>
+      {{ SPLIT_SIZE_MB }}MB 보다 크면 쪽 경계에서 <strong>원고 조각</strong>으로 나눠 변환합니다. 큰 파일은 등록에 몇 분 걸릴 수 있으니 창을 닫지 마세요.</p>
     <p class="file-name" data-file-name>선택된 파일 없음</p>
     <p class="alert alert-error hidden" data-file-error></p>
   </div>
 
-  <div data-file-field data-ext=".docx" data-max-mb="{{ MAX_UPLOAD_SIZE_MB }}">
+  <div data-file-field data-ext=".docx" data-max-mb="{{ MAX_SOURCE_SIZE_MB }}">
     <label for="manuscript">원고 파일 (DOCX)</label>
     <input id="manuscript" name="manuscript" type="file" accept=".docx" data-file-input>
-    <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_UPLOAD_SIZE_MB }}MB · 원고는 나중에 상세 화면에서 올릴 수도 있습니다.</p>
+    <p class="hint">.docx 파일만 가능 · 최대 {{ MAX_SOURCE_SIZE_MB }}MB · 원고는 나중에 상세 화면에서 올릴 수도 있습니다.
+      {{ SPLIT_SIZE_MB }}MB 보다 크면 그림을 빼고 글자만 남기며, 그래도 크면 문단 경계에서 원고 조각으로 나눕니다.</p>
     <p class="file-name" data-file-name>선택된 파일 없음</p>
     <p class="alert alert-error hidden" data-file-error></p>
   </div>

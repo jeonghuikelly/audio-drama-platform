@@ -127,7 +127,10 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && python -m pyt
 | `POST /projects/{id}/script/rename` | 배역명 일괄 변경 |
 | `POST /projects/{id}/script/versions` · `/versions/{vid}/restore` | 버전 저장 · 되돌리기 |
 | `POST /projects/{id}/bible/generate` · `/bible/cancel` | 인물표·장소표 생성 · 중단 |
-| `GET /projects/{id}/bible` · `GET/PUT /api/projects/{id}/bible` | 인물표 보기·수정 · 조회/저장 API |
+| `GET /projects/{id}/bible` · `GET/PUT /api/projects/{id}/bible` (`?stage=`) | 차수별 인물표 보기·수정 · 조회/저장 API |
+| `POST /projects/{id}/bible/restore` | 인물표 백업으로 되돌리기 |
+| `POST /projects/{id}/stage/confirm` | 차수 확정 (모든 작업본 → 'n차 확정' 버전) |
+| `GET /projects/{id}/manuscript/parts/{n}/docx` · `/pdf` · `POST …/parts/{n}/replace` | 원고 조각 내려받기 · 조각 교체 |
 | `GET /projects/{id}/bible.xlsx` | 인물표·장소표·줄거리/관계도 XLSX 다운로드 |
 | `GET /projects/{id}/audiobook` | 오디오북 대본: 정리 결과, 파일명 정보, 파일 목록(자동분할·내려받기·수정본 올리기), 백업 |
 | `POST /projects/{id}/audiobook/meta` · `/parts` · `/regenerate` | 도서번호·성우·작업자 / 쪽 범위·포함 / 원고로 다시 만들기 |
@@ -149,6 +152,8 @@ audio-drama-platform/
 │   │   ├── project_files · file_service   # 작품 폴더 배치(모든 경로·삭제 대기 폴더), 원고 저장·PDF 변환·원고 백업
 │   │   ├── docx_parser · text_cleaner · draft_builder   # 원고 분석, 규칙 기반 초안
 │   │   ├── ai_job · ai_converter · conversion_service · job_numbering · work_binding   # AI 작업 공용(시작·중단·진행률), AI 대본 변환, 작품별 작업 번호, 변환 ↔ 작업본 묶임
+│   │   ├── stage_service   # 차수 확정(오디오드라마): 1차 → 4차 → Master, 체크리스트 메모, 파일명 SCver
+│   │   ├── manuscript_split   # 큰 원고(50MB 초과)를 원고 조각으로 나누기·이어 붙이기
 │   │   ├── script_store · script_upload · xlsx_writer · xlsx_reader   # 작업본, 버전, XLSX 입출력
 │   │   ├── bible_generator · bible_service · bible_xlsx  # 인물표·장소표·줄거리
 │   │   └── audiobook_parser · audiobook_sentences · audiobook_script · audiobook_xlsx · audiobook_service  # 오디오북

@@ -28,6 +28,7 @@ from app.services import (
     llm,
     script_service,
     script_store,
+    stage_service,
     work_binding,
     xlsx_writer,
 )
@@ -315,8 +316,11 @@ def migrate_legacy_results() -> None:
         db.close()
 
 
-def build_working_xlsx(project: Project, work: int = 1) -> tuple[BytesIO, str]:
-    """작업본을 템플릿 서식의 XLSX로. (작업본 2부터는 파일명에 작업본 번호를 넣음)"""
+def build_working_xlsx(db: Session, project: Project, work: int = 1) -> tuple[BytesIO, str]:
+    """작업본을 템플릿 서식의 XLSX로. (작업본 2부터는 파일명에 작업본 번호를 넣음)
+
+    파일명의 SCver{차수}: 확정한 차수 그대로면 그 차수, 확정 뒤 고쳤으면 다음 차수 초안 (stage_service.file_label)
+    """
     ws = script_store.load_working(project.id, work)
     if ws is None:
         raise FileNotFoundError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
@@ -325,4 +329,5 @@ def build_working_xlsx(project: Project, work: int = 1) -> tuple[BytesIO, str]:
     data = xlsx_writer.write_script(script)
     title = _UNSAFE_FILENAME.sub("_", project.title).strip() or f"작품{project.id}"
     work_label = f" 작업본{work}" if work > 1 else ""
-    return data, f"{title}{work_label} SCver1_{datetime.now():%y%m%d}.xlsx"
+    stage = stage_service.file_label(db, project.id, work)
+    return data, f"{title}{work_label} SCver{stage}_{datetime.now():%y%m%d}.xlsx"

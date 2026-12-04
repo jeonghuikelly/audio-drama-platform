@@ -1,5 +1,9 @@
-"""인물표·장소표·줄거리/관계도: 화면, 저장 API, 생성/중단, 다운로드."""
+"""인물표·장소표·줄거리/관계도 (차수별): 화면, 저장 API, 생성/중단, 백업 되돌리기, 다운로드.
+
+주소의 stage(차수 저장 값 1·2·3·4·M)로 차수를 고른다. 화면은 stage 가 없으면 가장 나중 차수의 인물표.
+"""
 import logging
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Body, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -8,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.bible import Bible
 from app.routers.projects import _render_detail, _xlsx_response, templates
-from app.services import ai_job, bible_service, project_service
+from app.models.script_version import STAGES
+from app.services import ai_job, bible_service, project_service, stage_service
 from app.services.bible_service import BibleStartError
 from app.services.docx_parser import ManuscriptParseError
 
@@ -23,24 +28,48 @@ def _not_found(request: Request, message: str = "작품을 찾을 수 없습니�
     return templates.TemplateResponse(request, "not_found.html", {"message": message}, status_code=404)
 
 
+def _stage(stage: str) -> str:
+    return stage if stage in STAGES else STAGES[0]
+
+
 @router.get("/projects/{project_id}/bible", response_class=HTMLResponse)
-def bible_page(project_id: int, request: Request, db: Session = Depends(get_db)):
+def bible_page(project_id: int, request: Request, stage: str = "", db: Session = Depends(get_db)):
     project = project_service.get_project(db, project_id)
     if project is None:
         return _not_found(request)
-    bible = bible_service.load_bible(project_id)
-    if bible is None:
-        return _not_found(request, "인물표·장소표가 없습니다. 작품 상세 화면에서 먼저 생성해 주세요.")
+    have = bible_service.stages_with_bible(project_id)
+    if not have:
+        return _not_found(request, "인물표·장소표가 없습니다. 작품 상세 화면에서 차수를 확정한 뒤 생성해 주세요.")
+    stage = stage if stage in have else have[-1]
+    bible = bible_service.load_bible(project_id, stage)
     return templates.TemplateResponse(request, "bible.html", {
         "project": project,
+        "stage": stage,
+        "stage_label": stage_service.label(stage),
+        "tabs": [{"stage": s, "label": stage_service.label(s)} for s in have],
         "summary": bible_service.bible_summary(bible),
+        "backups": bible_service.list_backups(project_id, stage),
+        "restored": request.query_params.get("restored") == "1",
+        "error": request.query_params.get("error", "")[:200],
         "locked": ai_job.blocking(db, project_id, "bible_save") is not None,
     })
 
 
+@router.post("/projects/{project_id}/bible/restore")
+def restore(project_id: int, stage: str = Form(""), name: str = Form(""), db: Session = Depends(get_db)):
+    """백업한 인물표로 되돌린다. (지금 것도 먼저 백업)"""
+    stage = _stage(stage)
+    try:
+        bible_service.restore_backup(db, project_id, stage, name)
+    except BibleStartError as exc:
+        return RedirectResponse(url=f"/projects/{project_id}/bible?{urlencode({'stage': stage, 'error': str(exc)})}",
+                                status_code=303)
+    return RedirectResponse(url=f"/projects/{project_id}/bible?stage={stage}&restored=1", status_code=303)
+
+
 @router.get("/api/projects/{project_id}/bible")
-def get_bible(project_id: int):
-    bible = bible_service.load_bible(project_id)
+def get_bible(project_id: int, stage: str = ""):
+    bible = bible_service.load_bible(project_id, _stage(stage))
     if bible is None:
         return JSONResponse({"error": "인물표·장소표가 없습니다."}, status_code=404)
     return bible.to_dict()
@@ -66,16 +95,18 @@ def _check_sizes(data: dict) -> None:
 
 
 @router.put("/api/projects/{project_id}/bible")
-def save_bible(project_id: int, payload: dict = Body(...), db: Session = Depends(get_db)):
+def save_bible(project_id: int, payload: dict = Body(...), stage: str = "", db: Session = Depends(get_db)):
+    stage = _stage(stage)
     if reason := ai_job.blocking(db, project_id, "bible_save"):
         return JSONResponse({"error": reason}, status_code=409)
-    current = bible_service.load_bible(project_id)
+    current = bible_service.load_bible(project_id, stage)
     if current is None:
         return JSONResponse({"error": "인물표·장소표가 없습니다."}, status_code=404)
     try:
         _check_sizes(payload)
         bible = Bible.from_dict({**payload, "generated_at": current.generated_at,
-                                 "source_episodes": current.source_episodes})
+                                 "source_episodes": current.source_episodes, "pre_stage": current.pre_stage,
+                                 "based_on": current.based_on})
         for c in bible.characters:
             if not c.name.strip():
                 raise ValueError("이름이 비어 있는 인물이 있습니다.")
@@ -84,18 +115,20 @@ def save_bible(project_id: int, payload: dict = Body(...), db: Session = Depends
                 raise ValueError("이름이 비어 있는 장소가 있습니다.")
     except (ValueError, TypeError, KeyError) as exc:
         return JSONResponse({"error": f"저장할 수 없습니다: {exc}"}, status_code=400)
-    bible_service.save_bible(project_id, bible)
-    logger.info("인물표 자료 웹 저장: project=%s", project_id)
+    bible_service.save_bible(project_id, bible, stage)
+    logger.info("인물표 자료 웹 저장: project=%s %s", project_id, stage_service.label(stage))
     return {"ok": True, "summary": bible_service.bible_summary(bible)}
 
 
 @router.post("/projects/{project_id}/bible/generate", response_class=HTMLResponse)
-def generate(project_id: int, request: Request, confirm_overwrite: str = Form(""), db: Session = Depends(get_db)):
+def generate(project_id: int, request: Request, stage: str = Form(""), confirm_overwrite: str = Form(""),
+             db: Session = Depends(get_db)):
     project = project_service.get_project(db, project_id)
     if project is None:
         return _not_found(request)
+    stage = stage or stage_service.current(db, project_id) or STAGES[0]  # 고르지 않으면 지금 차수
     try:
-        bible_service.start_generation(db, project, confirm_overwrite=confirm_overwrite == "1")
+        bible_service.start_generation(db, project, stage, confirm_overwrite=confirm_overwrite == "1")
     except (BibleStartError, ManuscriptParseError) as exc:
         logger.warning("인물표 생성 시작 실패: project=%s: %s", project_id, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
@@ -124,12 +157,13 @@ def cancel(project_id: int, request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/projects/{project_id}/bible.xlsx")
-def download(project_id: int, request: Request, db: Session = Depends(get_db)):
+def download(project_id: int, request: Request, stage: str = "", db: Session = Depends(get_db)):
     project = project_service.get_project(db, project_id)
     if project is None:
         return _not_found(request)
     try:
-        data, filename = bible_service.build_xlsx(project)
+        stage = _stage(stage)
+        data, filename = bible_service.build_xlsx(project, stage)
     except FileNotFoundError as exc:
         return _not_found(request, str(exc))
-    return _xlsx_response(data, filename, f"bible_{project_id}.xlsx")
+    return _xlsx_response(data, filename, f"bible_{project_id}_{stage}.xlsx")

@@ -91,10 +91,10 @@ def test_reject_fake_docx(client, upload_dir):
 
 
 def test_reject_too_large(client):
-    big = make_docx_bytes() + b"0" * (1024 * 1024 + 10)  # 테스트 제한 1MB 초과
+    big = make_docx_bytes() + b"0" * (2 * 1024 * 1024 + 10)  # 테스트 원고 제한(MAX_SOURCE_SIZE_MB) 2MB 초과
     res = _create(client, file=("큰파일.docx", big, DOCX_MIME))
     assert res.status_code == 400
-    assert "1MB 이하" in res.text
+    assert "2MB 이하" in res.text
 
 
 def test_reject_empty_title(client):

@@ -206,6 +206,8 @@ RULES: dict[str, dict[str, tuple[str, str]]] = {
     "script_restore": {"convert": (WORK, "AI 변환 중에는 되돌릴 수 없습니다.")},
     "script_upload": {"convert": (WORK, "AI 변환 중에는 업로드할 수 없습니다.")},  # 미리보기·적용 모두
     "manuscript_replace": {"convert": (PROJECT, _MANUSCRIPT), "bible": (PROJECT, _MANUSCRIPT)},
+    "stage_confirm": {"convert": (PROJECT, "AI 변환이 진행 중입니다. 변환이 끝난 뒤 확정해 주세요."),
+                      "bible": (PROJECT, "인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 확정해 주세요.")},
     "project_delete": {"convert": (PROJECT, "AI 작업이 진행 중이라 삭제하지 않았습니다."),
                        "bible": (PROJECT, "AI 작업이 진행 중이라 삭제하지 않았습니다.")},
 }

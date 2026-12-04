@@ -2,7 +2,10 @@
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+
+from docx import Document
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -10,6 +13,7 @@ from sqlalchemy.orm import Session
 from app import config
 from app.models.bible_job import BibleJob
 from app.models.conversion import JOB_FAILED, ConversionJob
+from app.models.manuscript_part import ManuscriptPart
 from app.models.project import (
     STATUS_CONVERT_FAILED,
     STATUS_CONVERTED,
@@ -22,7 +26,8 @@ from app.models.project import (
     Project,
 )
 from app.models.script_version import ScriptVersion
-from app.services import ai_job, file_service, project_files, script_store, work_binding
+from app.services import (ai_job, file_service, manuscript_split, project_files, script_store, stage_service,
+                          work_binding)
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +102,7 @@ def create_project(
     """작품을 등록한다. 원고 파일이 있으면 함께 저장한다.
 
     원고는 DOCX 또는 PDF 중 하나. PDF 면 Word(DOCX)로 변환해 원고로 쓰고, 원본 PDF 도 보관한다.
+    SPLIT_SIZE_MB 보다 크면 원고 조각으로 나눠 담는다 (_attach_docx·_attach_pdf).
     검증 또는 저장에 실패하면 DB와 파일 모두 원래대로 되돌린다.
     """
     title, description = validate_project_input(title, description)
@@ -120,11 +126,9 @@ def create_project(
 
     try:
         if has_file:
-            safe_name, stored_name = file_service.save_docx(project.id, file_obj, original_filename)
-            project.original_filename = safe_name
-            project.stored_filename = stored_name
+            _attach_docx(db, project, file_obj, original_filename)
         if has_pdf:
-            _attach_pdf(project, pdf_obj, pdf_filename)
+            _attach_pdf(db, project, pdf_obj, pdf_filename)
         db.commit()
     except Exception:
         db.rollback()
@@ -170,18 +174,195 @@ def update_project(db: Session, project: Project, title: str | None, description
     return project
 
 
-def _attach_pdf(project: Project, pdf_obj, pdf_filename: str | None) -> None:
-    """PDF 를 저장하고 Word 로 변환해 원고로 쓴다. (commit 은 부르는 쪽에서)"""
-    pdf_name, pdf_stored = file_service.save_pdf(project.id, pdf_obj, pdf_filename)
-    docx_stored, result = file_service.convert_pdf(project.id, pdf_stored)
+# ---------------------------------------------------------------- 원고 넣기 (큰 원고는 원고 조각으로)
+# 원고 조각: 큰 원고를 SPLIT_SIZE_MB 이하로 나눈 것 (manuscript_parts). 작품의 원고 자리(stored_filename)에는
+# 조각 Word 를 순서대로 이어 붙인 '합친 원고'를 둔다. 원고를 읽는 곳(분석·변환·인물표·오디오북)은 합친 원고만 읽는다.
+
+
+def parts(db: Session, project_id: int) -> list[ManuscriptPart]:
+    """원고 조각 (순서대로). 나누지 않은 작품은 빈 목록."""
+    return list(db.scalars(select(ManuscriptPart).where(ManuscriptPart.project_id == project_id)
+                           .order_by(ManuscriptPart.seq)))
+
+
+def part(db: Session, project_id: int, seq: int) -> ManuscriptPart | None:
+    return db.scalar(select(ManuscriptPart).where(ManuscriptPart.project_id == project_id, ManuscriptPart.seq == seq))
+
+
+def _write(project_id: int, stored_name: str, data: bytes) -> None:
+    path = project_files.stored(project_id, stored_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _attach_docx(db: Session, project: Project, file_obj, filename: str | None) -> None:
+    """Word 원고를 저장한다. (commit 은 부르는 쪽에서, 실패하면 부르는 쪽이 작품 폴더를 정리)
+
+    SPLIT_SIZE_MB 보다 크면 그림·개체를 뺀다 (앱은 글자만 씀). 그래도 크면 문단 경계에서 원고 조각으로 나눈다.
+    """
+    pid = project.id
+    upload_name = project_files.new_upload_name()
+    safe_name, upload_name = file_service.save_docx(pid, file_obj, filename, config.MAX_SOURCE_SIZE_MB, upload_name)
+    upload = project_files.stored(pid, upload_name)
+    project.original_filename = safe_name
+    stored_name = project_files.new_manuscript_name()
+    if upload.stat().st_size <= config.SPLIT_SIZE_BYTES:
+        upload.rename(project_files.stored(pid, stored_name))
+        _remove_if_empty(upload.parent)
+        project.stored_filename = stored_name
+        return
+    data, removed = manuscript_split.strip_media(upload)
+    upload.unlink()
+    _remove_if_empty(upload.parent)
+    _write(pid, stored_name, data)  # 합친 원고 = 그림을 뺀 Word 그대로 (조각을 이어 붙인 것과 같음)
+    project.stored_filename = stored_name
+    logger.info("큰 Word 원고: project=%s, 그림·개체 %s개를 빼서 %d bytes", pid, removed, len(data))
+    if len(data) <= config.SPLIT_SIZE_BYTES:
+        return
+    stem = Path(safe_name).stem
+    pieces = manuscript_split.split_docx(data, config.SPLIT_SIZE_BYTES)
+    for seq, piece in enumerate(pieces, 1):
+        name = project_files.new_part_name(".docx")
+        _write(pid, name, piece.data)
+        db.add(ManuscriptPart(project_id=pid, seq=seq, docx_name=f"{stem}_조각{seq}.docx", docx_stored=name,
+                              converted_stored=name, unit="para", first=piece.start + 1, last=piece.end,
+                              size=piece.size))
+    logger.info("Word 원고를 조각 %s개로 나눔: project=%s %s", len(pieces), pid,
+                [(p.start + 1, p.end, p.size) for p in pieces])
+
+
+def _attach_pdf(db: Session, project: Project, pdf_obj, pdf_filename: str | None) -> None:
+    """PDF 를 저장하고 Word 로 변환해 원고로 쓴다. (commit 은 부르는 쪽에서)
+
+    SPLIT_SIZE_MB 보다 크면 쪽 경계에서 원고 조각으로 나눠 조각마다 변환하고, 조각 Word 를 이어 붙여 원고로 쓴다.
+    나누기 전 원본 PDF 도 보관한다. 글자가 없는 조각(그림만 있는 쪽들)은 빈 조각으로 둔다.
+    """
+    pid = project.id
+    pdf_name, pdf_stored = file_service.save_pdf(pid, pdf_obj, pdf_filename)
     project.source_pdf_filename = pdf_name
     project.source_pdf_stored = pdf_stored
-    project.source_pdf_pages = result.pages
-    project.converted_filename = docx_stored
     project.original_filename = f"{Path(pdf_name).stem}.docx"  # 변환한 Word 를 내려받을 때 쓰는 이름
-    project.stored_filename = docx_stored
-    logger.info("PDF 원고 변환: project=%s, %s → %s (%s쪽, 문단 %s개)", project.id, pdf_name,
-                project.original_filename, result.pages, result.paragraphs)
+    source = project_files.stored(pid, pdf_stored)
+    if source.stat().st_size <= config.SPLIT_SIZE_BYTES:
+        docx_stored, result = file_service.convert_pdf(pid, pdf_stored)
+        project.source_pdf_pages = result.pages
+        project.converted_filename = project.stored_filename = docx_stored
+        logger.info("PDF 원고 변환: project=%s, %s → %s (%s쪽, 문단 %s개)", pid, pdf_name,
+                    project.original_filename, result.pages, result.paragraphs)
+        return
+    try:
+        pieces = manuscript_split.split_pdf(source, config.SPLIT_SIZE_BYTES)
+    except Exception as exc:
+        logger.warning("PDF 나누기 실패 (project=%s): %s", pid, exc)
+        raise file_service.FileValidationError(
+            "PDF 를 나누지 못했습니다. 암호가 걸렸거나 손상된 PDF 일 수 있습니다.") from exc
+    stem = Path(pdf_name).stem
+    docx_paths, empty = [], []
+    for seq, piece in enumerate(pieces, 1):
+        part_pdf = project_files.new_part_name(".pdf")
+        _write(pid, part_pdf, piece.data)
+        part_docx = project_files.new_part_name(".docx")
+        try:
+            file_service.convert_pdf(pid, part_pdf, part_docx)
+        except file_service.FileValidationError as exc:
+            if not isinstance(exc.__cause__, _no_text_error()):
+                raise file_service.FileValidationError(f"조각 {seq} ({piece.start + 1}~{piece.end}쪽): {exc}") from exc
+            empty.append(seq)
+            Document().save(str(project_files.stored(pid, part_docx)))
+        docx_paths.append(project_files.stored(pid, part_docx))
+        db.add(ManuscriptPart(project_id=pid, seq=seq, docx_name=f"{stem}_조각{seq}_{piece.start + 1}-{piece.end}쪽.docx",
+                              docx_stored=part_docx, converted_stored=part_docx, pdf_stored=part_pdf, unit="page",
+                              first=piece.start + 1, last=piece.end, size=piece.size))
+    if len(empty) == len(pieces):
+        raise file_service.FileValidationError("PDF에서 글자를 찾지 못했습니다. 스캔한 이미지로 된 PDF는 변환할 수 없습니다.")
+    merged = project_files.new_manuscript_name()
+    manuscript_split.merge_docx(docx_paths, project_files.stored(pid, merged), page_breaks=True)
+    project.source_pdf_pages = pieces[-1].end
+    project.converted_filename = project.stored_filename = merged
+    logger.info("PDF 원고를 조각 %s개로 나눠 변환: project=%s, %s (%s쪽) %s, 글자 없는 조각 %s", len(pieces), pid,
+                pdf_name, pieces[-1].end, [(p.start + 1, p.end, p.size) for p in pieces], empty)
+
+
+def _remove_if_empty(folder: Path) -> None:
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+def _files(project_id: int) -> set[Path]:
+    root = project_files.root(project_id)
+    return {p for p in root.rglob("*") if p.is_file()} if root.exists() else set()
+
+
+def _no_text_error():
+    from app.services import pdf_converter  # 변환할 때만 불러옴
+    return pdf_converter.NoTextError
+
+
+def replace_part(db: Session, project: Project, seq: int, file_obj, original_filename: str | None) -> Project:
+    """원고 조각 하나를 수정한 Word 로 교체하고 합친 원고를 다시 만든다.
+
+    바꾸기 전 조각 Word 와 합친 원고는 manuscript_backups/ 에 보관한다. AI 작업 중에는 하지 않는다.
+    """
+    target = part(db, project.id, seq)
+    if target is None:
+        raise file_service.FileValidationError("원고 조각을 찾을 수 없습니다.")
+    if reason := ai_job.blocking(db, project.id, "manuscript_replace"):
+        raise file_service.FileValidationError(reason)
+    pid = project.id
+    new_part = project_files.new_part_name(".docx")
+    safe_name, new_part = file_service.save_docx(pid, file_obj, original_filename, stored_name=new_part)
+    all_parts = parts(db, pid)
+    paths = [project_files.stored(pid, new_part if p.seq == seq else p.docx_stored) for p in all_parts]
+    merged = project_files.new_manuscript_name()
+    try:
+        manuscript_split.merge_docx(paths, project_files.stored(pid, merged),
+                                    page_breaks=any(p.unit == "page" for p in all_parts))
+    except Exception:
+        file_service.discard(pid, new_part)
+        file_service.discard(pid, merged)
+        raise
+    old_part, old_merged = target.docx_stored, project.stored_filename
+    part_backup = None
+    try:
+        part_backup = _backup_part(pid, old_part)
+        merged_backup = file_service.backup_manuscript(pid, old_merged)
+    except OSError as exc:
+        if part_backup is not None:
+            part_backup.rename(project_files.stored(pid, old_part))
+        file_service.discard(pid, new_part)
+        file_service.discard(pid, merged)
+        raise file_service.FileValidationError(
+            "지금 원고 파일이 다른 프로그램에서 열려 있어 교체하지 못했습니다. 닫은 뒤 다시 시도해 주세요.") from exc
+    try:
+        target.docx_stored = new_part
+        target.docx_name = safe_name
+        project.stored_filename = merged
+        db.commit()
+    except Exception:
+        db.rollback()
+        file_service.discard(pid, new_part)
+        file_service.discard(pid, merged)
+        if part_backup is not None:
+            part_backup.rename(project_files.stored(pid, old_part))
+        file_service.restore_manuscript(pid, merged_backup, old_merged)
+        raise
+    db.refresh(project)
+    logger.info("원고 조각 교체: id=%s, 조각 %s → %s (이전 조각·합친 원고 백업)", pid, seq, safe_name)
+    return project
+
+
+def _backup_part(project_id: int, stored_name: str) -> Path | None:
+    """조각 Word 를 manuscript_backups/ 로 옮긴다. 반환: 옮긴 위치 (없으면 None)"""
+    source = project_files.stored(project_id, stored_name)
+    if not source.exists():
+        return None
+    backup_dir = project_files.manuscript_backup_dir(project_id)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    target = backup_dir / f"{datetime.now():%Y%m%d-%H%M%S}-part-{Path(stored_name).name}"
+    source.rename(target)
+    return target
 
 
 def replace_manuscript(db: Session, project: Project, file_obj, original_filename: str | None) -> Project:
@@ -193,6 +374,8 @@ def replace_manuscript(db: Session, project: Project, file_obj, original_filenam
     """
     if not project.stored_filename:
         raise file_service.FileValidationError("교체할 원고가 없습니다. 원고 업로드를 이용해 주세요.")
+    if parts(db, project.id):
+        raise file_service.FileValidationError("나눠서 올린 원고는 조각마다 교체해 주세요.")
     if reason := ai_job.blocking(db, project.id, "manuscript_replace"):
         raise file_service.FileValidationError(reason)
     safe_name, stored_name = file_service.save_docx(project.id, file_obj, original_filename)
@@ -225,18 +408,18 @@ def attach_manuscript(db: Session, project: Project, file_obj, original_filename
     if project.stored_filename:
         raise file_service.FileValidationError("이미 원고가 등록된 작품입니다.")
 
-    safe_name, stored_name = file_service.save_docx(project.id, file_obj, original_filename)
+    before = _files(project.id)
     try:
-        project.original_filename = safe_name
-        project.stored_filename = stored_name
+        _attach_docx(db, project, file_obj, original_filename)
         db.commit()
     except Exception:
         db.rollback()
-        file_service.discard(project.id, stored_name)
+        for path in _files(project.id) - before:  # 이번에 만든 파일 (원고·조각)
+            path.unlink(missing_ok=True)
         raise
 
     db.refresh(project)
-    logger.info("원고 추가: id=%s, file=%s", project.id, safe_name)
+    logger.info("원고 추가: id=%s, file=%s", project.id, project.original_filename)
     return project
 
 
@@ -281,15 +464,17 @@ class DeleteResult:
     deleted: list[str] = field(default_factory=list)  # 삭제한 작품명
     busy: list[str] = field(default_factory=list)  # AI 작업 중이라 남긴 작품명
     failed: list[str] = field(default_factory=list)  # 파일을 옮기지 못해 남긴 작품명
+    confirmed: list[str] = field(default_factory=list)  # 차수 확정 버전이 있어 남긴 작품명 (확인란 없이)
     missing: int = 0  # 이미 없는 작품 수
 
 
-def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
+def delete_projects(db: Session, project_ids: list[int], allow_confirmed: bool = False) -> DeleteResult:
     """선택한 작품과 관련 정보를 모두 완전히 삭제한다. (되돌릴 수 없음)
 
     - DB: 작품, AI 변환 기록, 인물표 생성 기록, 대본 버전 목록, 작업본 묶임
     - 파일: data/uploads/{작품ID}/ 전체 (원고, 작업본·버전, 변환 결과·캐시, 인물표, 오디오북 파일, 백업)
     작품마다 따로 처리하고, 삭제하지 못한 작품은 그대로 남는다.
+    차수 확정 버전이 있는 작품은 allow_confirmed 일 때만 지운다.
     """
     result = DeleteResult()
     for project_id in dict.fromkeys(project_ids):  # 중복 제거 (순서 유지)
@@ -301,6 +486,9 @@ def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
         if ai_job.blocking(db, project_id, "project_delete"):
             result.busy.append(title)
             continue
+        if not allow_confirmed and stage_service.works_with_confirmed(db, project_id):
+            result.confirmed.append(title)
+            continue
         # 1) 폴더를 한 번에 옮긴다. 실패하면 아무것도 바뀌지 않는다.
         try:
             moved = project_files.detach_project(project_id)
@@ -311,7 +499,7 @@ def delete_projects(db: Session, project_ids: list[int]) -> DeleteResult:
         # 2) DB 기록 삭제. 실패하면 폴더를 되돌려 작품을 원래대로 둔다.
         try:
             work_binding.forget_project(db, project_id)
-            for model in (ConversionJob, BibleJob, ScriptVersion):
+            for model in (ConversionJob, BibleJob, ScriptVersion, ManuscriptPart):
                 db.execute(delete(model).where(model.project_id == project_id))
             db.delete(project)
             db.commit()

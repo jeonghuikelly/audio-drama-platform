@@ -38,9 +38,12 @@ MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 # 허용 확장자
 ALLOWED_EXTENSIONS = {".docx"}
 
-# PDF 원고 (올리면 Word 로 변환해 원고로 씀). 책 PDF 는 DOCX 보다 커서 한도를 따로 둔다.
-MAX_PDF_SIZE_MB = int(os.getenv("MAX_PDF_SIZE_MB", "50"))
-MAX_PDF_SIZE_BYTES = MAX_PDF_SIZE_MB * 1024 * 1024
+# 원고 (신규 등록·원고 추가에서 올리는 DOCX·PDF, PDF 는 Word 로 변환해 원고로 씀)
+MAX_SOURCE_SIZE_MB = int(os.getenv("MAX_SOURCE_SIZE_MB", "500"))  # 한 파일 최대
+MAX_SOURCE_SIZE_BYTES = MAX_SOURCE_SIZE_MB * 1024 * 1024
+# 이보다 크면 원고 조각으로 나눈다 (PDF 는 쪽 경계, Word 는 그림을 뺀 뒤 문단 경계). 원고 교체(조각 하나) 최대이기도 함
+SPLIT_SIZE_MB = int(os.getenv("SPLIT_SIZE_MB", "50"))
+SPLIT_SIZE_BYTES = SPLIT_SIZE_MB * 1024 * 1024
 
 # 대본 생성: 해설 한 셀의 최대 글자 수 (넘으면 단락 경계에서 다음 행으로 나눔)
 NARRATION_MAX_CHARS = int(os.getenv("NARRATION_MAX_CHARS", "500"))

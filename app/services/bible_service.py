@@ -1,9 +1,10 @@
-"""인물표·장소표·줄거리 자료 저장 + 생성 작업 관리 (백그라운드 실행, 진행률, 중단)."""
+"""인물표·장소표·줄거리 자료 저장(차수별) + 생성 작업 관리 (백그라운드 실행, 진행률, 중단)."""
 import json
 import logging
 import shutil
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -16,6 +17,7 @@ from app.models.conversion import (
     JOB_QUEUED,
 )
 from app.models.project import Project
+from app.models.script_version import STAGES
 from app.services import (
     ai_job,
     bible_generator,
@@ -25,6 +27,7 @@ from app.services import (
     llm,
     script_service,
     script_store,
+    stage_service,
 )
 from app.services.ai_converter import Usage
 
@@ -35,21 +38,22 @@ class BibleStartError(Exception):
     """생성을 시작할 수 없는 이유 (사용자에게 표시)."""
 
 
-# ------------------------------------------------------------------ 저장
+# ------------------------------------------------------------------ 저장 (차수별)
+# 인물표는 차수를 확정한 뒤 그 확정 버전 기준으로 만들고, 차수마다 따로 둔다. (bible/stage-{차수}/bible.json)
+# 다시 생성·되돌리기 전에는 지금 것을 backups/ 에 남긴다.
+
+BACKUP_KEEP = 20  # 차수마다 남길 백업 수
 
 
-_bible_path = project_files.bible_file
-
-
-def load_bible(project_id: int) -> Bible | None:
-    path = _bible_path(project_id)
+def load_bible(project_id: int, stage: str) -> Bible | None:
+    path = project_files.bible_file(project_id, stage)
     if not path.exists():
         return None
     return Bible.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
-def save_bible(project_id: int, bible: Bible) -> None:
-    path = _bible_path(project_id)
+def save_bible(project_id: int, bible: Bible, stage: str) -> None:
+    path = project_files.bible_file(project_id, stage)
     path.parent.mkdir(parents=True, exist_ok=True)
     bible.updated_at = datetime.now().isoformat(timespec="seconds")
     tmp = path.with_suffix(".tmp")
@@ -57,12 +61,83 @@ def save_bible(project_id: int, bible: Bible) -> None:
     tmp.replace(path)
 
 
-def remove_backups(project_id: int) -> None:
-    """다시 생성이 끝나면 백업은 두지 않는다 (예전 버전에서 남은 bible/backups/ 도 정리)."""
-    bdir = project_files.bible_old_backups(project_id)
-    if bdir.exists():
-        shutil.rmtree(bdir)
-        logger.info("인물표 예전 백업 삭제: project=%s", project_id)
+def stages_with_bible(project_id: int) -> list[str]:
+    """인물표가 있는 차수 (순서대로)."""
+    return [s for s in STAGES if project_files.bible_file(project_id, s).exists()]
+
+
+def backup(project_id: int, stage: str, reason: str) -> Path | None:
+    """지금 인물표를 backups/{시각}-{이유}.json 으로 남긴다. 없으면 None."""
+    path = project_files.bible_file(project_id, stage)
+    if not path.exists():
+        return None
+    bdir = project_files.bible_backups(project_id, stage)
+    bdir.mkdir(parents=True, exist_ok=True)
+    target = bdir / f"{datetime.now():%Y%m%d-%H%M%S-%f}-{reason}.json"
+    shutil.copyfile(path, target)
+    for old in sorted(bdir.glob("*.json"))[:-BACKUP_KEEP]:
+        old.unlink(missing_ok=True)
+    return target
+
+
+_BACKUP_REASONS = {"regenerate": "다시 생성 전", "restore": "되돌리기 전"}
+
+
+def list_backups(project_id: int, stage: str) -> list[dict]:
+    """백업 목록 (최근 것부터): [{name, at, reason}]"""
+    bdir = project_files.bible_backups(project_id, stage)
+    out = []
+    for path in sorted(bdir.glob("*.json"), reverse=True) if bdir.exists() else []:
+        day, clock, _, reason = (path.stem.split("-", 3) + ["", "", "", ""])[:4]
+        at = f"{day[4:6]}-{day[6:8]} {clock[:2]}:{clock[2:4]}" if len(day) == 8 and len(clock) >= 4 else ""
+        out.append({"name": path.name, "at": at, "reason": _BACKUP_REASONS.get(reason, reason)})
+    return out
+
+
+def restore_backup(db: Session, project_id: int, stage: str, name: str) -> None:
+    """백업한 인물표로 되돌린다. (지금 것도 먼저 백업)"""
+    if reason := ai_job.blocking(db, project_id, "bible_save"):
+        raise BibleStartError(reason)
+    source = project_files.bible_backups(project_id, stage) / name
+    if "/" in name or "\\" in name or not name.endswith(".json") or not source.exists():
+        raise BibleStartError("백업을 찾을 수 없습니다.")
+    bible = Bible.from_dict(json.loads(source.read_text(encoding="utf-8")))
+    backup(project_id, stage, "restore")
+    save_bible(project_id, bible, stage)
+    logger.info("인물표 되돌리기: project=%s %s ← %s", project_id, stage_service.label(stage), name)
+
+
+def migrate_legacy() -> None:
+    """차수 구분 전의 인물표(bible/bible.json)를 1차 인물표로 옮긴다. (서버 시작 시, 옮길 것이 있을 때만)
+
+    작업 중 대본으로 만든 것이므로 '차수 확정 전에 만든 인물표'로 표시한다. 예전 버전이 남긴 bible/backups/ 는 지운다.
+    """
+    if not config.UPLOAD_DIR.exists():
+        return
+    for folder in config.UPLOAD_DIR.iterdir():
+        if not folder.name.isdigit():
+            continue
+        project_id = int(folder.name)
+        old_backups = project_files.bible_old_backups(project_id)
+        if old_backups.exists():
+            shutil.rmtree(old_backups, ignore_errors=True)
+        legacy = project_files.bible_legacy_file(project_id)
+        if not legacy.exists():
+            continue
+        target = project_files.bible_file(project_id, STAGES[0])
+        if target.exists():
+            logger.warning("예전 인물표를 옮기지 않음 (1차 인물표가 이미 있음): %s", legacy)
+            continue
+        try:
+            data = json.loads(legacy.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.exception("예전 인물표를 읽지 못해 옮기지 않음: %s", legacy)
+            continue
+        data["pre_stage"] = True
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        legacy.unlink()
+        logger.info("예전 인물표를 1차 인물표로 옮김: project=%s", project_id)
 
 
 def bible_summary(bible: Bible | None) -> dict | None:
@@ -76,6 +151,7 @@ def bible_summary(bible: Bible | None) -> dict | None:
         "episodes": len(bible.source_episodes),
         "updated_at": bible.updated_at,
         "generated_at": bible.generated_at,
+        "pre_stage": bible.pre_stage,
     }
 
 
@@ -85,13 +161,21 @@ def bible_summary(bible: Bible | None) -> dict | None:
 WORK_ALL = 0  # BibleJob.work: 작품 전체 대본 기준 (예전 기록은 고른 작업본 번호)
 
 
-def project_script(project: Project) -> script_store.CombinedScript | None:
-    """인물표·장소표·줄거리/관계도의 기준 대본: 지금까지 작업한 모든 작업본의 화를 원고 순서로 모은 것."""
-    try:
-        order = [e.title for e in script_service.analyze(project).episodes]
-    except Exception:
-        order = []
-    return script_store.combined_script(project.id, project.title, order)
+def stage_script(db: Session, project: Project, stage: str,
+                 order: list[str] | None = None) -> script_store.CombinedScript | None:
+    """인물표의 기준 대본: 그 차수 확정 버전들의 화를 원고 순서로 모은 작품 전체 대본. 확정이 없으면 None.
+
+    order: 원고의 화 순서 (없으면 원고를 분석해 구함)
+    """
+    versions = stage_service.confirmed_versions(db, project.id, stage)
+    if not versions:
+        return None
+    if order is None:
+        try:
+            order = [e.title for e in script_service.analyze(project).episodes]
+        except Exception:
+            order = []
+    return script_store.combined_script(project.id, project.title, order, versions=versions)
 
 
 def source_summary(combined: script_store.CombinedScript | None) -> dict | None:
@@ -105,30 +189,40 @@ def source_summary(combined: script_store.CombinedScript | None) -> dict | None:
             "updated_at": combined.updated_at}
 
 
-def is_outdated(bible: Bible | None, combined: script_store.CombinedScript | None) -> bool:
-    """인물표를 만든 뒤 대본(작업본)이 바뀌었는지."""
-    return bool(bible and combined and bible.generated_at and combined.updated_at > bible.generated_at)
+def is_outdated(db: Session, project_id: int, stage: str, bible: Bible | None) -> bool:
+    """인물표를 만든 뒤 그 차수를 다시 확정했는지. (차수 확정 전에 만든 인물표는 1차 확정이 있으면 바뀐 것으로 봄)"""
+    at = stage_service.confirmed_at(db, project_id, stage)
+    if bible is None or at is None:
+        return False
+    return bible.based_on != at.isoformat()
 
 
-def start_generation(db: Session, project: Project, confirm_overwrite: bool = False) -> BibleJob:
-    """인물표·장소표·줄거리/관계도 생성 시작. 작품 단위 — 모든 작업본의 화를 모은 작품 전체 대본 기준."""
+def start_generation(db: Session, project: Project, stage: str, confirm_overwrite: bool = False) -> BibleJob:
+    """n차 인물표·장소표·줄거리/관계도 생성 시작. 기준: n차 확정 버전들을 모은 작품 전체 대본."""
     problem = llm.problem()
     if problem:
         raise BibleStartError(problem)
+    if stage not in STAGES:
+        raise BibleStartError("차수가 올바르지 않습니다.")
     if not script_store.list_works(project.id):
         raise BibleStartError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
+    name = stage_service.label(stage)
+    if not stage_service.confirmed_versions(db, project.id, stage):
+        raise BibleStartError(f"{name} 확정이 없습니다. 인물표는 차수를 확정한 뒤 그 확정 대본으로 만듭니다."
+                              f" 먼저 대본 칸에서 [{name} 확정]을 해 주세요.")
     script_service.analyze(project)  # 원고가 없으면 ManuscriptParseError
     if reason := ai_job.blocking(db, project.id, "bible_start"):
         raise BibleStartError(reason)
-    if load_bible(project.id) is not None and not confirm_overwrite:
-        raise BibleStartError("이미 만든 인물표·장소표가 있습니다. 다시 만들려면 '다시 생성 (현재 내용은 새 결과로 바뀜)'에 체크해 주세요.")
+    if load_bible(project.id, stage) is not None and not confirm_overwrite:
+        raise BibleStartError(f"이미 만든 {name} 인물표·장소표가 있습니다. 다시 만들려면"
+                              " '다시 생성 (지금 내용은 백업 후 새 결과로 바뀜)'에 체크해 주세요.")
 
     job = BibleJob(project_id=project.id, seq=job_numbering.next_seq(db, BibleJob, project.id), work=WORK_ALL,
-                   status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
+                   stage=stage, status=JOB_QUEUED, model=llm.job_model_label(), effort=config.ai_effort()[:10])
     db.add(job)
     db.commit()
     db.refresh(job)
-    logger.info("인물표·장소표 생성 시작: project=%s 생성 #%s (job=%s) 작품 전체 대본 기준", project.id, job.seq, job.id)
+    logger.info("인물표·장소표 생성 시작: project=%s 생성 #%s (job=%s) %s 확정 대본 기준", project.id, job.seq, job.id, name)
     ai_job.launch(KIND, job.id)
     return job
 
@@ -139,11 +233,15 @@ def _run(db: Session, job: BibleJob, ctx: ai_job.Context) -> None:
     중단·실패하면 bible.json 을 건드리지 않는다.
     """
     project = db.get(Project, job.project_id)
-    combined = project_script(project)
+    stage = job.stage or STAGES[0]
+    confirmed = stage_service.confirmed_at(db, project.id, stage)
+    based_on = confirmed.isoformat() if confirmed else ""
+    combined = stage_script(db, project, stage)
     if combined is None:
-        raise bible_generator.BibleError("작업본 대본이 없습니다. 먼저 AI 대본 변환을 실행해 주세요.")
+        raise bible_generator.BibleError(f"{stage_service.label(stage)} 확정 대본이 없습니다. 먼저 차수를 확정해 주세요.")
     manuscript = script_service.analyze(project)
-    logger.info("인물표 기준 대본: project=%s 화 %d개 (작업본별 %s)", project.id, len(combined.sources),
+    logger.info("인물표 기준 대본: project=%s %s 확정 화 %d개 (작업본별 %s)", project.id, stage_service.label(stage),
+                len(combined.sources),
                 {w: len(t) for w, t in source_summary(combined)["by_work"].items()})
 
     def on_progress(done: int, total: int, label: str, usage: Usage) -> None:
@@ -183,8 +281,9 @@ def _run(db: Session, job: BibleJob, ctx: ai_job.Context) -> None:
         logger.info("인물표·장소표 생성 중단: project=%s job=%s", project.id, job.id)
         return
 
-    save_bible(project.id, result.bible)
-    remove_backups(project.id)
+    backup(project.id, stage, "regenerate")  # 다시 생성이면 지금 것을 남김 (사람이 고친 내용 보호)
+    result.bible.based_on = based_on
+    save_bible(project.id, result.bible, stage)
     ctx.finish(JOB_COMPLETED, "완료", result.usage, result.stats)
     logger.info("인물표·장소표 생성 완료: project=%s 생성 #%s (job=%s) 비용≈$%.3f",
                 project.id, job.seq, job.id, job.cost_usd)
@@ -215,10 +314,10 @@ KIND = ai_job.Kind(
 )
 
 
-def build_xlsx(project: Project) -> tuple[BytesIO, str]:
-    bible = load_bible(project.id)
+def build_xlsx(project: Project, stage: str) -> tuple[BytesIO, str]:
+    bible = load_bible(project.id, stage)
     if bible is None:
         raise FileNotFoundError("인물표·장소표가 없습니다. 먼저 생성해 주세요.")
     import re
     title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", project.title).strip() or f"작품{project.id}"
-    return bible_xlsx.write_bible(bible), f"{title} 1차 인물표&장소표_{datetime.now():%y%m%d}.xlsx"
+    return bible_xlsx.write_bible(bible), f"{title} {stage_service.label(stage)} 인물표&장소표_{datetime.now():%y%m%d}.xlsx"

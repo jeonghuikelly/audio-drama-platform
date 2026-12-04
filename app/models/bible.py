@@ -61,6 +61,8 @@ class Bible:
     generated_at: str = ""
     updated_at: str = ""
     source_episodes: list[str] = field(default_factory=list)  # 생성에 사용한 화
+    pre_stage: bool = False  # 차수 확정 전에 (작업 중 대본으로) 만든 인물표 — 1차로 옮긴 것
+    based_on: str = ""  # 기준으로 삼은 차수 확정 시각 (그 뒤 다시 확정하면 '바뀜' 표시)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -82,4 +84,6 @@ class Bible:
             generated_at=d.get("generated_at", ""),
             updated_at=d.get("updated_at", ""),
             source_episodes=list(d.get("source_episodes", [])),
+            pre_stage=bool(d.get("pre_stage", False)),
+            based_on=d.get("based_on", ""),
         )

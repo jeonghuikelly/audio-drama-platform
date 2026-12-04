@@ -16,7 +16,7 @@ from app.services import ai_converter, bible_service, conversion_service, projec
 from app.services.ai_converter import Usage
 from tests.conftest import DOCX_MIME
 from tests.test_ai_converter import _docx, entry
-from tests.test_bible import project_ready  # noqa: F401  (픽스처 재사용)
+from tests.test_bible import confirm_stage, project_ready  # noqa: F401  (픽스처 재사용)
 
 
 def fake_model(system, user, schema=None):
@@ -206,7 +206,7 @@ def test_converting_locks_only_target_work(client, two_works):
 
 
 def test_bible_uses_whole_project_script(client, project_ready, monkeypatch):  # noqa: F811
-    """인물표·장소표는 작품 단위: 모든 작업본의 화를 모은 작품 전체 대본 기준 (같은 화는 최근에 고친 작업본)."""
+    """인물표·장소표는 작품 단위: 차수 확정 때 모든 작업본의 화를 모은 작품 전체 대본 기준 (같은 화는 최근에 고친 작업본)."""
     pid = project_ready  # 작업본 1 = 1. 시작, 2. 끝, 외전 1. 과거
     work1 = script_store.load_working(pid, 1)
     order = [e.title for e in work1.script.episodes]
@@ -227,8 +227,13 @@ def test_bible_uses_whole_project_script(client, project_ready, monkeypatch):  #
 
     page = client.get(f"/projects/{pid}").text
     assert '<select name="work">' not in page  # 작업본 고르기 없음
-    assert "기준 대본: 화 <strong>3개</strong>" in page
-    assert "작업본 1에서 2개 (1. 시작, 외전 1. 과거) · 작업본 2에서 1개 (2. 끝)" in page
+    assert "작업본 2에서" not in page  # 1차 확정 뒤에 만든 작업본 2는 아직 1차 확정 대본에 없음
+    confirm_stage(client, pid, "1")  # 1차 다시 확정 → 작업본 2 포함
+    page = client.get(f"/projects/{pid}").text
+    assert "확정 대본 — 화 3개" in page and "작업본 1에서 2개 · 작업본 2에서 1개" in page
+    ws1 = script_store.load_working(pid, 1)  # 확정 뒤에 고친 내용은 인물표에 들어가지 않음
+    ws1.characters["확정 뒤 배역"] = {"description": "x"}
+    script_store.save_working(pid, ws1, 1)
 
     seen = {}
     real = bible_service.bible_generator.generate
@@ -240,13 +245,15 @@ def test_bible_uses_whole_project_script(client, project_ready, monkeypatch):  #
 
     monkeypatch.setattr(bible_service.bible_generator, "generate", spy)
     client.post(f"/projects/{pid}/bible/generate", data={"work": "1"})  # 예전 형식의 work 는 무시
-    assert seen["titles"] == order and "새 배역" in seen["registry"]
+    assert seen["titles"] == order and "새 배역" in seen["registry"] and "확정 뒤 배역" not in seen["registry"]
     db = SessionLocal()
     job = db.scalars(select(BibleJob).where(BibleJob.project_id == pid)).one()
     db.close()
-    assert job.work == bible_service.WORK_ALL and job.status == "completed"
+    assert job.work == bible_service.WORK_ALL and job.stage == "1" and job.status == "completed"
     page = client.get(f"/projects/{pid}").text
-    assert "작품 전체 대본 기준" in page and "만든 뒤 대본이 바뀌었습니다" in page  # 작업본 2 변경 시각이 더 늦음
+    assert "1차 확정 대본 기준" in page and "다시 확정했습니다" not in page
+    confirm_stage(client, pid, "1")
+    assert "만든 뒤 1차를 다시 확정했습니다" in client.get(f"/projects/{pid}").text
 
 
 # ------------------------------------------------------------- 변환 기록: 체크한 변환 반영 / 기록 삭제

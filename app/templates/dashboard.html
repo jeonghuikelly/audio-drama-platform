@@ -11,6 +11,8 @@
   작업이 끝나거나 중단된 뒤 다시 삭제해 주세요.</div>{% endif %}
 {% if notice.failed %}<div class="alert alert-error" role="alert">작품 {{ notice.failed }}개는 삭제하지 못했습니다.
   원고 등 작품 파일이 다른 프로그램에서 열려 있으면 닫은 뒤 다시 시도해 주세요. (logs/app.log 참고)</div>{% endif %}
+{% if notice.confirmed %}<div class="alert alert-warn">차수 확정 버전이 있는 작품 {{ notice.confirmed }}개는 삭제하지 않았습니다.
+  함께 지우려면 '확정 버전이 있는 작품도 삭제'에 체크한 뒤 다시 삭제해 주세요.</div>{% endif %}
 {% if notice.missing %}<div class="alert alert-warn">선택한 작품 중 {{ notice.missing }}개는 이미 삭제되어 있었습니다.</div>{% endif %}
 {% if notice.none %}<div class="alert alert-error" role="alert">삭제할 작품을 선택해 주세요.</div>{% endif %}
 {% if notice.error %}<div class="alert alert-error" role="alert">삭제 중 오류가 발생했습니다. (logs/app.log 참고)</div>{% endif %}
@@ -19,6 +21,7 @@
 <form method="post" action="/projects/delete" data-delete-form>
   <div class="list-toolbar">
     <button class="btn btn-small btn-danger" type="submit" data-delete-button disabled>선택 삭제</button>
+    <label class="check inline-check"><input type="checkbox" name="allow_confirmed" value="1"> 확정 버전이 있는 작품도 삭제</label>
     <span class="hint">체크한 작품과 관련 정보(원고·대본·AI 변환 기록·인물표·오디오북 파일)를 모두 삭제합니다. 삭제하면 되돌릴 수 없습니다.</span>
   </div>
   <div class="table-wrap">

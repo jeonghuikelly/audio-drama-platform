@@ -31,6 +31,7 @@ class BibleJob(Base):
     # 진행률·남은 시간 계산용. 화별 수집은 원고 글자 수, 작품 전체 정리는 화 수 단위
     collect_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 수집할 원고 글자 수 (전체)
     collect_done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 끝난 화의 글자 수
+    stage: Mapped[str] = mapped_column(String(10), nullable=False, default="")  # 기준 차수 (예전 기록은 "")
     merge_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 정리할 화 수
     step_kind: Mapped[str] = mapped_column(String(10), nullable=False, default="")  # 진행 중인 단계: collect / merge
     step_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -31,6 +31,10 @@ class PdfConvertError(Exception):
     """PDF 를 변환할 수 없는 이유 (사용자에게 표시)."""
 
 
+class NoTextError(PdfConvertError):
+    """글자가 없는 PDF (스캔 이미지). 큰 원고의 조각 하나가 이렇다면 빈 조각으로 둔다."""
+
+
 @dataclass
 class Line:
     text: str
@@ -170,7 +174,7 @@ def convert(pdf_path: Path, docx_path: Path) -> ConvertResult:
         raise PdfConvertError("PDF에 쪽이 없습니다.")
     total_chars = sum(len(ln.text) for pl in pages for ln in pl.lines)
     if total_chars < MIN_TEXT_CHARS:
-        raise PdfConvertError("PDF에서 글자를 찾지 못했습니다. 스캔한 이미지로 된 PDF는 변환할 수 없습니다. "
+        raise NoTextError("PDF에서 글자를 찾지 못했습니다. 스캔한 이미지로 된 PDF는 변환할 수 없습니다. "
                               "(글자를 선택·복사할 수 있는 PDF만 가능)")
     removed = _remove_running_lines(pages)
     body = _body_size(pages)

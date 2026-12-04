@@ -46,14 +46,16 @@ def sanitize_filename(filename: str | None, extensions: set[str] | None = None) 
     return name
 
 
-def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple[str, str]:
+def save_docx(project_id: int, file_obj, original_filename: str | None, max_mb: int | None = None,
+              stored_name: str | None = None) -> tuple[str, str]:
     """DOCX 파일을 검증한 뒤 프로젝트 폴더에 저장한다.
 
     반환값: (정리된 원본 파일명, 저장된 파일명)
     """
     safe_name = sanitize_filename(original_filename)
 
-    stored_name = project_files.new_manuscript_name()
+    max_mb = max_mb or config.SPLIT_SIZE_MB
+    stored_name = stored_name or project_files.new_manuscript_name()
     target_path = project_files.stored(project_id, stored_name)
     target_dir = target_path.parent
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -64,10 +66,8 @@ def save_docx(project_id: int, file_obj, original_filename: str | None) -> tuple
         with target_path.open("wb") as out:
             while chunk := file_obj.read(1024 * 1024):
                 written += len(chunk)
-                if written > config.MAX_UPLOAD_SIZE_BYTES:
-                    raise FileValidationError(
-                        f"파일 크기는 {config.MAX_UPLOAD_SIZE_MB}MB 이하여야 합니다."
-                    )
+                if written > max_mb * 1024 * 1024:
+                    raise FileValidationError(f"파일 크기는 {max_mb}MB 이하여야 합니다.")
                 out.write(chunk)
 
         if written == 0:
@@ -107,8 +107,8 @@ def save_pdf(project_id: int, file_obj, original_filename: str | None) -> tuple[
                 if written == 0 and not chunk.lstrip()[:5].startswith(b"%PDF-"):
                     raise FileValidationError("올바른 PDF 파일이 아닙니다.")
                 written += len(chunk)
-                if written > config.MAX_PDF_SIZE_BYTES:
-                    raise FileValidationError(f"PDF 파일 크기는 {config.MAX_PDF_SIZE_MB}MB 이하여야 합니다.")
+                if written > config.MAX_SOURCE_SIZE_BYTES:
+                    raise FileValidationError(f"PDF 파일 크기는 {config.MAX_SOURCE_SIZE_MB}MB 이하여야 합니다.")
                 out.write(chunk)
         if written == 0:
             raise FileValidationError("빈 파일은 업로드할 수 없습니다.")
@@ -121,14 +121,14 @@ def save_pdf(project_id: int, file_obj, original_filename: str | None) -> tuple[
     return safe_name, stored_name
 
 
-def convert_pdf(project_id: int, pdf_stored: str):
+def convert_pdf(project_id: int, pdf_stored: str, stored_name: str | None = None):
     """저장한 PDF 를 Word 로 변환해 원고 자리에 저장한다. 반환: (저장된 DOCX 파일명, 변환 결과)
 
     변환할 수 없으면 FileValidationError (사용자에게 이유 표시).
     """
     from app.services import pdf_converter  # 변환할 때만 불러옴
 
-    stored_name = project_files.new_manuscript_name()
+    stored_name = stored_name or project_files.new_manuscript_name()
     target = project_files.stored(project_id, stored_name)
     try:
         result = pdf_converter.convert(project_files.stored(project_id, pdf_stored), target)

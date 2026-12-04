@@ -1,6 +1,7 @@
 """작품 관련 화면(대시보드·선택 삭제, 등록, 상세) 라우터."""
 import logging
 from urllib.parse import quote, urlencode
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import get_db
+from app.models.script_version import STAGES
 from app.services import (
     ai_job,
     audiobook_service,
@@ -19,6 +21,7 @@ from app.services import (
     project_service,
     script_service,
     script_store,
+    stage_service,
     work_binding,
 )
 from app.services.conversion_service import ConversionStartError
@@ -32,7 +35,8 @@ router = APIRouter()
 templates = Jinja2Templates(directory=str(config.BASE_DIR / "app" / "templates"))
 templates.env.globals["APP_NAME"] = config.APP_NAME
 templates.env.globals["MAX_UPLOAD_SIZE_MB"] = config.MAX_UPLOAD_SIZE_MB
-templates.env.globals["MAX_PDF_SIZE_MB"] = config.MAX_PDF_SIZE_MB
+templates.env.globals["MAX_SOURCE_SIZE_MB"] = config.MAX_SOURCE_SIZE_MB
+templates.env.globals["SPLIT_SIZE_MB"] = config.SPLIT_SIZE_MB
 templates.env.globals["TITLE_MAX_LENGTH"] = config.TITLE_MAX_LENGTH
 templates.env.globals["DESCRIPTION_MAX_LENGTH"] = config.DESCRIPTION_MAX_LENGTH
 
@@ -62,7 +66,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
 def _delete_notice(request: Request) -> dict:
     """삭제 결과 안내. (삭제 후 목록 주소의 ?deleted=2&busy=1 … 로 전달)"""
     notice = {}
-    for key in ("deleted", "busy", "failed", "missing"):
+    for key in ("deleted", "busy", "failed", "missing", "confirmed"):
         try:
             notice[key] = max(0, int(request.query_params.get(key, "0")))
         except ValueError:
@@ -73,7 +77,8 @@ def _delete_notice(request: Request) -> dict:
 
 
 @router.post("/projects/delete")
-def delete_projects(project_ids: list[int] = Form(default=[]), db: Session = Depends(get_db)):
+def delete_projects(project_ids: list[int] = Form(default=[]), allow_confirmed: str = Form(""),
+                    db: Session = Depends(get_db)):
     """작품 목록에서 체크한 작품과 관련 정보를 모두 삭제한다.
 
     결과는 목록으로 돌아가서 보여준다. (새로고침해도 삭제 요청이 다시 가지 않도록 이동)
@@ -81,12 +86,12 @@ def delete_projects(project_ids: list[int] = Form(default=[]), db: Session = Dep
     if not project_ids:
         return RedirectResponse(url="/?none=1", status_code=303)
     try:
-        result = project_service.delete_projects(db, project_ids)
+        result = project_service.delete_projects(db, project_ids, allow_confirmed=allow_confirmed == "1")
     except Exception:
         logger.exception("작품 삭제 중 오류: ids=%s", project_ids)
         return RedirectResponse(url="/?error=1", status_code=303)
     counts = {"deleted": len(result.deleted), "busy": len(result.busy),
-              "failed": len(result.failed), "missing": result.missing}
+              "failed": len(result.failed), "missing": result.missing, "confirmed": len(result.confirmed)}
     query = urlencode({k: v for k, v in counts.items() if v})
     return RedirectResponse(url=f"/?{query}", status_code=303)
 
@@ -197,10 +202,8 @@ def _render_detail(
             logger.exception("오디오북 대본 만들기 실패: project=%s", project.id)
             audiobook_error = "오디오북 대본을 만들지 못했습니다. (logs/app.log 참고)"
     bible_job = ai_job.latest(db, bible_service.KIND, project.id) if db is not None else None
-    # 인물표 기준 대본: 모든 작업본의 화를 모은 작품 전체 대본
-    combined = script_store.combined_script(project.id, project.title,
-                                            [e.title for e in analysis.episodes] if analysis else [])
-    bible = bible_service.load_bible(project.id)
+    stages = stage_service.view(db, project.id) if db is not None and not project.is_audiobook else None
+    bibles = _bible_rows(db, project, [e.title for e in analysis.episodes] if analysis else []) if stages else []
     return templates.TemplateResponse(
         request,
         "project_detail.html",
@@ -208,6 +211,7 @@ def _render_detail(
             "project": project,
             "file_size": file_service.get_file_size(project.id, project.stored_filename),
             "file_exists": file_service.file_exists(project.id, project.stored_filename),
+            "parts": project_service.parts(db, project.id) if db is not None else [],
             "created": request.query_params.get("created") == "1",
             "uploaded": request.query_params.get("uploaded") == "1",
             "replaced": request.query_params.get("replaced") == "1",
@@ -239,9 +243,11 @@ def _render_detail(
             "range_label": work_binding.range_label,
             "jobs": jobs,  # 변환 기록 (최근 것부터): 작업, 통계, 반영 가능 여부
             "notices": _conversion_notices(request),  # 반영·기록 삭제 결과 안내
-            "bible": bible_service.bible_summary(bible),
-            "bible_source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화
-            "bible_outdated": bible_service.is_outdated(bible, combined),  # 만든 뒤 대본이 바뀜
+            "stages": stages,  # 차수 칸: 지금 차수, 확정 기록, 확정할 수 있는 차수·체크리스트 (stage_service.view)
+            "stage_notices": _stage_notices(request),
+            "stage_label": stage_service.label,
+            "bibles": bibles,  # 차수마다 인물표 (있거나 확정한 차수): _bible_rows
+            "bible_stages": [b for b in bibles if b["confirmed"]],  # 생성할 수 있는 차수
             "bible_job": bible_job,
             "bible_job_summary": ai_job.summary(bible_job),
             "bible_progress": ai_job.progress(db, bible_service.KIND, bible_job) if bible_job is not None and bible_job.is_active else None,
@@ -251,6 +257,40 @@ def _render_detail(
         },
         status_code=status_code,
     )
+
+
+def _bible_rows(db: Session, project, order: list[str]) -> list[dict]:
+    """차수마다 인물표 칸: 인물표가 있거나 확정한 차수만. 기준 대본(확정 버전) 요약과 '다시 확정됨' 여부."""
+    have = set(bible_service.stages_with_bible(project.id))
+    confirmed = set(stage_service.confirmed_stages(db, project.id))
+    rows = []
+    for stage in STAGES:
+        if stage not in have and stage not in confirmed:
+            continue
+        bible = bible_service.load_bible(project.id, stage) if stage in have else None
+        combined = bible_service.stage_script(db, project, stage, order) if stage in confirmed else None
+        rows.append({
+            "stage": stage, "label": stage_service.label(stage), "confirmed": stage in confirmed,
+            "summary": bible_service.bible_summary(bible),
+            "source": bible_service.source_summary(combined),  # 대상 화 수, 작업본별로 가져온 화
+            "outdated": bible_service.is_outdated(db, project.id, stage, bible),  # 만든 뒤 그 차수를 다시 확정함
+        })
+    return rows
+
+
+def _stage_notices(request: Request) -> list[tuple[str, str]]:
+    """차수 확정 결과 안내 (?confirmed=1&works=1,2&review=3)."""
+    q = request.query_params
+    stage = q.get("confirmed", "")
+    if stage not in STAGES:
+        return []
+    works = _seq_param(request, "works")
+    notices = [("success", f"{stage_service.label(stage)} 확정: 작업본 {', '.join(map(str, works))}의 지금 내용을"
+                           f" '{stage_service.label(stage)} 확정' 버전으로 저장했습니다.")]
+    review = q.get("review", "0")
+    if review.isdigit() and int(review):
+        notices.append(("warn", f"검토 필요 표시가 {int(review)}행 남은 채로 확정했습니다. 필요하면 고친 뒤 다시 확정할 수 있습니다."))
+    return notices
 
 
 def _seq_param(request: Request, key: str) -> list[int]:
@@ -284,6 +324,30 @@ def _conversion_notices(request: Request) -> list[tuple[str, str]]:
     if q.get("jobs_none") == "1":
         notices.append(("error", "변환 기록을 선택해 주세요."))
     return notices
+
+
+@router.post("/projects/{project_id}/stage/confirm", response_class=HTMLResponse)
+def confirm_stage(project_id: int, request: Request, stage: str = Form(""), confirm: str = Form(""),
+                  checked: list[str] = Form(default=[]), db: Session = Depends(get_db)):
+    """[n차 확정]: 모든 작업본의 지금 내용을 'n차 확정' 버전으로. checked: '차수:항목' 체크리스트"""
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    if confirm != "1":
+        return _render_detail(request, project, db=db, status_code=400,
+                              error="확정하려면 '모든 작업본의 지금 내용을 확정 버전으로 저장'에 체크해 주세요.")
+    items = [c.split(":", 1)[1] for c in checked if c.startswith(f"{stage}:")]
+    try:
+        result = stage_service.confirm(db, project, stage, items)
+    except stage_service.StageError as exc:
+        logger.warning("차수 확정 안 함: project=%s %s: %s", project_id, stage, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    params = {"confirmed": stage, "works": ",".join(str(v.work) for v in result.versions),
+              "review": result.review_needed}
+    return RedirectResponse(url=f"/projects/{project_id}?{urlencode(params, safe=',')}#working-script",
+                            status_code=303)
 
 
 @router.post("/projects/{project_id}/convert", response_class=HTMLResponse)
@@ -347,7 +411,7 @@ def apply_conversions(
 
 @router.post("/projects/{project_id}/convert/delete", response_class=HTMLResponse)
 def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form(default=[]),
-                       db: Session = Depends(get_db)):
+                       allow_confirmed: str = Form(""), db: Session = Depends(get_db)):
     """체크한 변환 기록 삭제. 결과가 들어간 작업본(같은 작업본의 다른 기록 포함)도 통째로 지운다."""
     project = project_service.get_project(db, project_id)
     if project is None:
@@ -357,7 +421,7 @@ def delete_conversions(project_id: int, request: Request, seqs: list[int] = Form
     if not seqs:
         return RedirectResponse(url=f"/projects/{project_id}?jobs_none=1#ai-convert", status_code=303)
     try:
-        result = work_binding.delete(db, project, seqs)
+        result = work_binding.delete(db, project, seqs, allow_confirmed=allow_confirmed == "1")
     except work_binding.WorkBindingError as exc:
         logger.warning("변환 기록 삭제 안 함: project=%s 변환 %s: %s", project_id, seqs, exc)
         return _render_detail(request, project, db=db, error=str(exc), status_code=400)
@@ -507,6 +571,46 @@ def replace_manuscript(project_id: int, request: Request, manuscript: UploadFile
         if manuscript:
             manuscript.file.close()
     return RedirectResponse(url=f"/projects/{project_id}?replaced=1", status_code=303)
+
+
+@router.get("/projects/{project_id}/manuscript/parts/{seq}/{kind}")
+def download_part(project_id: int, seq: int, kind: str, request: Request, db: Session = Depends(get_db)):
+    """원고 조각 내려받기: kind = docx(지금 조각 Word) / pdf(조각 PDF)."""
+    part = project_service.part(db, project_id, seq)
+    stored = (part.docx_stored if kind == "docx" else part.pdf_stored if kind == "pdf" else "") if part else ""
+    path = file_service.manuscript_file(project_id, stored)
+    if path is None:
+        return templates.TemplateResponse(request, "not_found.html", {"message": "원고 조각을 찾을 수 없습니다."},
+                                          status_code=404)
+    if kind == "pdf":
+        return _attachment(path, f"{Path(part.docx_name).stem}.pdf", "application/pdf")
+    return _attachment(path, part.docx_name,
+                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+@router.post("/projects/{project_id}/manuscript/parts/{seq}/replace", response_class=HTMLResponse)
+def replace_part(project_id: int, seq: int, request: Request, manuscript: UploadFile | None = File(None),
+                 db: Session = Depends(get_db)):
+    """원고 조각 하나를 수정한 Word 로 교체하고 합친 원고를 다시 만든다."""
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    filename = manuscript.filename if manuscript else None
+    try:
+        project_service.replace_part(db, project, seq, manuscript.file if manuscript else None, filename)
+    except FileValidationError as exc:
+        logger.warning("원고 조각 교체 실패: project=%s, 조각 %s, file=%r: %s", project_id, seq, filename, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    except Exception:
+        logger.exception("원고 조각 교체 중 서버 오류: project=%s, 조각 %s, file=%r", project_id, seq, filename)
+        return _render_detail(request, project, db=db, error="서버 오류로 원고 조각을 교체하지 못했습니다. (logs/app.log 참고)",
+                              status_code=500)
+    finally:
+        if manuscript:
+            manuscript.file.close()
+    return RedirectResponse(url=f"/projects/{project_id}?replaced=1&part={seq}", status_code=303)
 
 
 @router.post("/projects/{project_id}/manuscript", response_class=HTMLResponse)

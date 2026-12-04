@@ -26,7 +26,7 @@ from app.models.project import Project
 from app.models.script import Script
 from app.models.script_version import SOURCE_AI, ScriptVersion
 from app.models.work_binding import WorkBinding
-from app.services import ai_job, job_numbering, project_files, script_store
+from app.services import ai_job, job_numbering, project_files, script_store, stage_service
 
 logger = logging.getLogger(__name__)
 
@@ -181,12 +181,13 @@ class JobDeleteResult:
     busy: list[int] = field(default_factory=list)  # 진행 중이라 남긴 순번 (고른 것 중)
 
 
-def delete(db: Session, project: Project, seqs: list[int]) -> JobDeleteResult:
+def delete(db: Session, project: Project, seqs: list[int], allow_confirmed: bool = False) -> JobDeleteResult:
     """고른 변환 기록을 지운다. 묶인 작업본(모든 버전·직접 수정한 내용 포함)과 그 작업본의 다른 기록도 함께.
 
     - 저장된 AI 결과 파일(job{id}.json)은 지우고, AI 캐시(conversion/cache, 다시 변환할 때 비용 절약)는 남긴다.
     - DB 행은 지우지 않고 '삭제됨'으로 표시한다. (속도 계산용 기록 보존)
     - 고른 변환이 진행 중이면 그것만 남긴다. 함께 지울 작업본을 진행 중인 AI 작업이 쓰고 있으면 아무것도 지우지 않는다.
+    - 함께 지울 작업본에 차수 확정 버전이 있으면 allow_confirmed 일 때만 지운다.
     """
     g = _graph(db, project.id)
     selected = sorted((j for j in g.jobs.values() if j.seq in set(seqs)), key=lambda j: j.id)
@@ -206,6 +207,11 @@ def delete(db: Session, project: Project, seqs: list[int]) -> JobDeleteResult:
     if works and bible_busy:  # 인물표 생성은 작품 전체 대본(0) 또는 예전 기록의 작업본 하나를 읽는 중
         raise WorkBindingError(
             "인물표·장소표를 생성하는 중이라 작업본을 삭제하지 않았습니다. 생성이 끝난 뒤 다시 시도해 주세요."
+        )
+    if (confirmed := works & stage_service.works_with_confirmed(db, project.id)) and not allow_confirmed:
+        raise WorkBindingError(
+            f"함께 지울 작업본 {', '.join(map(str, sorted(confirmed)))}에 차수 확정 버전이 있습니다. 함께 지우려면"
+            " '확정 버전이 있는 작업본도 삭제'에 체크해 주세요. (지운 확정 버전은 되돌릴 수 없습니다)"
         )
     _remove(db, project, works, rows)
     picked = {g.jobs[i].seq for i in chosen}

@@ -180,8 +180,9 @@ def save_working(project_id: int, ws: WorkingScript, work: int = 1) -> None:
 # ---------------------------------------------------------------- 버전 (작업본마다 v1, v2 …)
 
 
-def create_version(db: Session, project_id: int, source: str, note: str = "", work: int = 1) -> ScriptVersion | None:
-    """현재 작업본을 새 버전으로 보관."""
+def create_version(db: Session, project_id: int, source: str, note: str = "", work: int = 1,
+                   stage: str = "") -> ScriptVersion | None:
+    """현재 작업본을 새 버전으로 보관. stage: 차수 확정이면 그 차수 (stage_service)"""
     ws = load_working(project_id, work)
     if ws is None:
         return None
@@ -194,7 +195,7 @@ def create_version(db: Session, project_id: int, source: str, note: str = "", wo
     s = summary(ws)
     version = ScriptVersion(
         project_id=project_id, work=work, version=number, source=source, note=note[:500], filename=filename,
-        episodes=s["episodes"], lines=s["lines"], review_needed=s["review_needed"],
+        episodes=s["episodes"], lines=s["lines"], review_needed=s["review_needed"], stage=stage,
     )
     db.add(version)
     db.commit()
@@ -221,6 +222,14 @@ def restore_version(db: Session, project_id: int, version_id: int, work: int = 1
     restored = WorkingScript.from_dict(json.loads(path.read_text(encoding="utf-8")))
     save_working(project_id, restored, work)
     return create_version(db, project_id, SOURCE_RESTORE, f"v{version.version} 으로 되돌림", work=work)
+
+
+def load_version(project_id: int, version: ScriptVersion) -> WorkingScript | None:
+    """버전 파일의 작업본 내용. 파일이 없으면 None."""
+    path = project_files.version_file(project_id, version.work, version.filename)
+    if not path.exists():
+        return None
+    return WorkingScript.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _content(path: Path) -> dict | None:
@@ -268,13 +277,18 @@ class CombinedScript:
     updated_at: str = ""  # 작업본 중 가장 최근 변경 시각
 
 
-def combined_script(project_id: int, title: str = "", order: list[str] | None = None) -> CombinedScript | None:
+def combined_script(project_id: int, title: str = "", order: list[str] | None = None,
+                    versions: dict[int, ScriptVersion] | None = None) -> CombinedScript | None:
     """모든 작업본의 화를 모아 작품 전체 대본을 만든다. 작업본이 없으면 None.
 
+    - versions 를 주면 작업본마다 지금 작업 내용 대신 그 버전 파일을 쓴다. (차수 확정 버전 → 인물표)
     - 같은 화가 여러 작업본에 있으면 가장 최근에 고친(마지막 변경 시각이 늦은) 작업본의 것을 쓴다. 같으면 번호가 큰 작업본.
     - 화 순서는 order(원고의 화 순서)를 따르고, 원고에 없는 화는 뒤에 붙인다.
     """
-    loaded = [(w, ws) for w in list_works(project_id) if (ws := load_working(project_id, w)) is not None]
+    if versions is None:
+        loaded = [(w, ws) for w in list_works(project_id) if (ws := load_working(project_id, w)) is not None]
+    else:
+        loaded = [(w, ws) for w, v in sorted(versions.items()) if (ws := load_version(project_id, v)) is not None]
     if not loaded:
         return None
     loaded.sort(key=lambda item: (item[1].updated_at, item[0]))  # 오래된 것부터 → 나중 것이 덮어씀

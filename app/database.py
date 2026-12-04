@@ -23,7 +23,7 @@ class Base(DeclarativeBase):
 
 def init_db() -> None:
     """테이블이 없으면 생성한다. (기존 데이터는 유지됨)"""
-    from app.models import bible_job, conversion, project, script_version, work_binding  # noqa: F401  모델을 등록하기 위해 import
+    from app.models import bible_job, conversion, manuscript_part, project, script_version, work_binding  # noqa: F401  모델을 등록하기 위해 import
 
     Base.metadata.create_all(bind=engine)
     _add_missing_columns()
@@ -71,9 +71,11 @@ _ADDED_COLUMNS = {
         "ai_collect_seconds": "FLOAT NOT NULL DEFAULT 0",
         "ai_merge_units": "INTEGER NOT NULL DEFAULT 0",
         "ai_merge_seconds": "FLOAT NOT NULL DEFAULT 0",
+        "stage": "VARCHAR(10) NOT NULL DEFAULT ''",  # 기준 차수 (예전 기록은 작업 중 대본 기준)
     },
     "script_versions": {
         "work": "INTEGER NOT NULL DEFAULT 1",
+        "stage": "VARCHAR(10) NOT NULL DEFAULT ''",  # 차수 확정 (예전 버전은 확정 아님)
     },
 }
 

@@ -163,7 +163,7 @@
     if (!dirty || cfg.locked) return;
     saveBtn.disabled = true;
     statusEl.textContent = "저장 중…";
-    fetch("/api/projects/" + cfg.projectId + "/bible", {
+    fetch("/api/projects/" + cfg.projectId + "/bible?stage=" + encodeURIComponent(cfg.stage), {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
     })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || "저장 실패"); return d; }); })
@@ -191,7 +191,7 @@
     });
   });
 
-  fetch("/api/projects/" + cfg.projectId + "/bible")
+  fetch("/api/projects/" + cfg.projectId + "/bible?stage=" + encodeURIComponent(cfg.stage))
     .then(function (r) { return r.json(); })
     .then(function (d) { data = d; renderAll(); })
     .catch(function () { statusEl.textContent = "불러오지 못했습니다."; });
