@@ -1,5 +1,8 @@
 """오디오북 수정본 XLSX 업로드: 파일 하나를 읽기 → 미리보기(변경 요약) → 그 파일 구간만 교체.
 
+- 시트가 여러 장이면 본문 시트(C2 '책내용 원본')를 순서대로 이어 읽는다. '시트목록'은 건너뛴다.
+  시트 사이는 문단 경계로 본다.
+
 - 읽는 열: C 원본, E 읽을 내용, G:H … V:W 처리 전/후, Y 변형규칙. B·D 라인 번호는 다시 매기므로 무시.
 - 빈 행(C·E 모두 비어 있음)은 문단 구분.
 - 행 추가·삭제 허용: 이전 행과 글자를 비교해 짝을 맞추고, 제목 행은 제목으로 유지한다.
@@ -22,7 +25,7 @@ from app.services.audiobook_service import AudiobookError
 
 logger = logging.getLogger(__name__)
 
-MAX_ROWS = 3000
+MAX_ROWS = 20000  # 파일 하나(모든 시트)의 행 수 상한 — 장 하나가 길 수 있음
 MAX_CELL_CHARS = 3000
 MAX_EXAMPLES = 80
 FLAG_USER = "marked_by_user"
@@ -55,29 +58,17 @@ def read_rows(data: bytes) -> list[dict]:
         wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
     except Exception as exc:
         raise AudiobookError("XLSX 파일을 열 수 없습니다. 엑셀에서 .xlsx 형식으로 저장했는지 확인해 주세요.") from exc
-    ws = wb.worksheets[0]
-    header = _cell_text(ws.cell(2, audiobook_xlsx.COL_TEXT).value)
-    if not header.startswith("책내용 원본"):
+    body = [ws for ws in wb.worksheets
+            if _cell_text(ws.cell(2, audiobook_xlsx.COL_TEXT).value).startswith("책내용 원본")]
+    if not body:
         raise AudiobookError("오디오북 대본 양식이 아닙니다. (C2 칸에 '책내용 원본' 제목이 있어야 합니다)"
                              " 이 화면에서 내려받은 파일을 수정해서 올려 주세요.")
-    if ws.max_row - audiobook_xlsx.FIRST_ROW + 1 > MAX_ROWS:
+    if sum(ws.max_row - audiobook_xlsx.FIRST_ROW + 1 for ws in body) > MAX_ROWS:
         raise AudiobookError(f"행이 너무 많습니다. 파일 하나는 {MAX_ROWS}행 이하여야 합니다.")
     rows: list[dict] = []
-    for r in range(audiobook_xlsx.FIRST_ROW, ws.max_row + 1):
-        text = _cell_text(ws.cell(r, audiobook_xlsx.COL_TEXT).value)
-        read = _cell_text(ws.cell(r, audiobook_xlsx.COL_READ).value)
-        edits = []
-        for before_col, after_col in audiobook_xlsx.EDIT_COLUMNS:
-            before = _cell_text(ws.cell(r, before_col).value)
-            after = _cell_text(ws.cell(r, after_col).value)
-            if before or after:
-                edits.append([before, after])
-        rule = _cell_text(ws.cell(r, audiobook_xlsx.COL_RULE).value)
-        if not text and not read:
-            rows.append({"kind": KIND_BLANK, "text": "", "read": "", "edits": [], "rule": "", "yellow": False})
-            continue
-        rows.append({"kind": KIND_SENTENCE, "text": text, "read": read, "edits": edits, "rule": rule,
-                     "yellow": _is_yellow(ws.cell(r, audiobook_xlsx.COL_TEXT))})
+    for ws in body:
+        rows.append(_blank_row())  # 시트 사이 = 문단 경계 (겹친 빈 행은 아래에서 하나로)
+        rows.extend(_sheet_rows(ws))
     while rows and rows[-1]["kind"] == KIND_BLANK:
         rows.pop()
     while rows and rows[0]["kind"] == KIND_BLANK:
@@ -91,6 +82,30 @@ def read_rows(data: bytes) -> list[dict]:
             continue
         out.append(row)
     return out
+
+
+def _blank_row() -> dict:
+    return {"kind": KIND_BLANK, "text": "", "read": "", "edits": [], "rule": "", "yellow": False}
+
+
+def _sheet_rows(ws) -> list[dict]:
+    rows: list[dict] = []
+    for r in range(audiobook_xlsx.FIRST_ROW, ws.max_row + 1):
+        text = _cell_text(ws.cell(r, audiobook_xlsx.COL_TEXT).value)
+        read = _cell_text(ws.cell(r, audiobook_xlsx.COL_READ).value)
+        edits = []
+        for before_col, after_col in audiobook_xlsx.EDIT_COLUMNS:
+            before = _cell_text(ws.cell(r, before_col).value)
+            after = _cell_text(ws.cell(r, after_col).value)
+            if before or after:
+                edits.append([before, after])
+        rule = _cell_text(ws.cell(r, audiobook_xlsx.COL_RULE).value)
+        if not text and not read:
+            rows.append(_blank_row())
+            continue
+        rows.append({"kind": KIND_SENTENCE, "text": text, "read": read, "edits": edits, "rule": rule,
+                     "yellow": _is_yellow(ws.cell(r, audiobook_xlsx.COL_TEXT))})
+    return rows
 
 
 def _norm(s: str) -> str:
@@ -215,8 +230,6 @@ def read_upload(project, index: int, filename: str | None, data: bytes) -> dict:
     if m and view["seq"] is not None and (m.group(1) != project.book_number or int(m.group(2)) != view["seq"]):
         warnings.append(f"파일명의 번호({m.group(1)}-{m.group(2)})가 고른 파일({project.book_number}-{view['seq']})과 다릅니다."
                         " 맞는 파일인지 확인해 주세요.")
-    if stats["lines"] > audiobook_service.MAX_LINES:
-        warnings.append(f"행 수가 {stats['lines']}행으로 {audiobook_service.MAX_LINES}행을 넘습니다.")
     if stats["headings_removed"]:
         warnings.append("제목 행이 없어졌습니다: " + ", ".join(stats["headings_removed"][:5]))
     if stats["headings_changed"]:

@@ -61,7 +61,8 @@
 
 <section class="card" id="parts">
   <h2>파일 목록</h2>
-  <p class="hint">자동분할은 파일당 {{ max_lines }}행 이내로 분할을 진행합니다.<br>
+  <p class="hint">자동분할은 <strong>장 단위</strong>로 파일을 나눕니다. 첫 장 앞의 앞부분(머리말·프롤로그 등)과 에필로그·맺음말 같은 뒷부분은 각각 파일 하나, 장 제목이 없는 책은 파일 하나입니다.
+    파일 안에서는 <strong>시트당 {{ max_lines }}행</strong>을 넘지 않게 시트를 고르게 나누고(문단 경계), 시트가 2장 이상이면 맨 앞에 '시트목록'이 들어갑니다. 시트는 파일 경계를 옮기면 다시 계산됩니다.<br>
     쪽 번호: <strong>차례</strong> = 차례에 적힌 쪽, <strong>추정</strong> = 글자 수로 계산한 쪽(원본 책과 맞춰 고쳐 주세요).
     끝 쪽은 다음 파일 시작 쪽 − 1로 채웁니다. 순번은 '포함'한 파일 순서대로 1부터 붙습니다.<br>
     <strong>수정본 올리기</strong>: 내려받은 파일을 수정원칙에 따라 고쳐 저장한 뒤, 그 파일 행의 [수정본 올리기]로 올리면 미리보기 후 그 파일만 교체됩니다.</p>
@@ -73,14 +74,16 @@
     <input type="hidden" name="count" value="{{ parts|length }}">
     <div class="table-wrap">
       <table class="table">
-        <thead><tr><th>#</th><th>포함</th><th>시작 제목 ~ 마지막 제목</th><th>행</th><th>쪽 범위</th><th>검토</th><th>파일</th><th>수정본</th></tr></thead>
+        <thead><tr><th>#</th><th>포함</th><th>시작 제목 ~ 마지막 제목</th><th>행</th><th>시트</th><th title="읽을 내용(E열), 공백 제외">글자 수</th><th>쪽 범위</th><th>검토</th><th>파일</th><th>수정본</th></tr></thead>
         <tbody>
         {% for p in parts %}
           <tr>
             <td>{{ p.index + 1 }}</td>
             <td><input type="checkbox" name="include_{{ p.index }}" value="1" {% if p.include %}checked{% endif %}></td>
             <td>{{ p.start_title }}{% if p.last_heading != p.start_title %}<br><span class="muted small">~ {{ p.last_heading }}</span>{% endif %}</td>
-            <td>{% if p.over %}<span class="mark-red">{{ p.lines }}</span>{% else %}{{ p.lines }}{% endif %}</td>
+            <td>{{ p.lines }}</td>
+            <td>{{ p.sheets }}</td>
+            <td>{{ "{:,}".format(p.chars) }}</td>
             <td style="white-space:nowrap">
               <input type="text" name="page_from_{{ p.index }}" value="{{ p.page_from if p.page_from is not none }}" size="4" inputmode="numeric"> ~
               <input type="text" name="page_to_{{ p.index }}" value="{{ p.page_to if p.page_to is not none }}" size="4" inputmode="numeric">

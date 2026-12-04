@@ -1,4 +1,4 @@
-"""오디오북 대본 만들기: 정리된 원고 → 대본 행(원본 C열 / 읽을 내용 E열) → 쪽 추정 → 파일 분할안.
+"""오디오북 대본 만들기: 정리된 원고 → 대본 행(원본 C열 / 읽을 내용 E열) → 쪽 추정 → 파일 분할안 → 시트 나누기.
 
 대본 행 규칙 (샘플 'book_당신이 옳다_(11~57)_07-1_…xlsx' 기준)
   - 한 문장 = 한 행, 제목도 한 행
@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from app.services import audiobook_sentences
 from app.services.audiobook_parser import HEADING, ParsedBook
 
-MAX_LINES_PER_FILE = 900  # 성우 1명 기준 파일당 최대 행 수 (사용자 결정 2026-11-18)
+MAX_LINES_PER_SHEET = 900  # 시트당 최대 행 수 (규칙표 '분량 나눔', 사용자 결정 2026-12-04)
 KIND_HEADING = "heading"
 KIND_SENTENCE = "sentence"
 KIND_BLANK = "blank"
@@ -147,85 +147,71 @@ def block_line_ranges(lines: list[BookLine]) -> dict[int, tuple[int, int]]:
     return ranges
 
 
-def propose_parts(book: ParsedBook, lines: list[BookLine], max_lines: int = MAX_LINES_PER_FILE) -> list[int]:
-    """파일을 나눌 시작 블록 번호 목록을 제안한다. (제목 경계에서 max_lines 이내)
+# 파일은 장 단위 (사용자 결정 2026-12-04)
+#   - 장 = 번호가 붙은 1단계 제목 ("1장", "제1장"). 장이 없으면 부("1부", "제1부").
+#     부 제목처럼 장 바로 앞에 이어진 제목은 그 장의 파일에 넣는다.
+#   - 첫 장 앞의 내용(머리말·추천의 글·프롤로그 …)은 앞부분 파일 하나.
+#   - 첫 장 뒤에 오는 에필로그·맺음말·나가며 … 부터 끝까지는 뒷부분 파일 하나.
+#   - 장 제목이 없는 책은 파일 하나 (시트로만 나눔).
+_CHAPTER = re.compile(r"^(제\s*)?\d+\s*장")
+_VOLUME = re.compile(r"^(제\s*)?\d+\s*부")
+_BACK_MATTER = re.compile(r"^(에필로그|맺음말|나가며|마치며|맺는\s*말|끝맺으며|후기|작가의\s*말|감사의\s*(글|말)|부록)")
 
-    - 장(1단계 제목)이 시작될 때 현재 파일이 절반 이상 찼으면 거기서 나눈다.
-    - 다음 제목 단위를 넣으면 넘치면 그 제목 앞에서 나눈다.
-    - 제목 없이 너무 긴 구간은 문단 경계에서 나눈다.
-    """
+
+def propose_parts(book: ParsedBook, lines: list[BookLine]) -> list[int]:
+    """파일을 나눌 시작 블록 번호 목록을 제안한다. (장 단위, 앞부분·뒷부분은 따로 파일 하나)"""
+    blocks = book.blocks
     ranges = block_line_ranges(lines)
     if not ranges:
         return []
-    candidates = [i for i, b in enumerate(book.blocks) if b.kind == HEADING and i in ranges]
-    # 장 번호("1장") 바로 뒤의 장 이름 제목은 따로 나누지 않는다
-    candidates = [c for c in candidates if not (c - 1 in candidates and book.blocks[c - 1].level == 1
-                                                and book.blocks[c].level == 1 and c - 1 != 0
-                                                and re.match(r"^\d+장$", book.blocks[c - 1].text))]
-    if 0 not in candidates:
-        candidates.insert(0, 0)
-    units = []  # (시작 블록, 행 수)
-    for k, start in enumerate(candidates):
-        end_block = candidates[k + 1] - 1 if k + 1 < len(candidates) else len(book.blocks) - 1
-        first = ranges[start][0]
-        last = max(ranges[b][1] for b in range(start, end_block + 1) if b in ranges)
-        units.append((start, last - first + 1))
-    def chapter_size(k: int) -> int:
-        """units[k] 부터 다음 장(1단계 제목) 전까지의 행 수."""
-        total = units[k][1]
-        for start, count in units[k + 1:]:
-            if _is_chapter_start(book.blocks[start].text):
-                break
-            total += 1 + count
-        return total
+    top = [i for i, b in enumerate(blocks) if b.kind == HEADING and b.level == 1]
+    units = [i for i in top if _CHAPTER.match(blocks[i].text)] or [i for i in top if _VOLUME.match(blocks[i].text)]
+    if not units:
+        return [0]
+    starts = []
+    for u in units:
+        start = u
+        # 장 바로 앞에 이어진 제목(부 제목 등)은 그 장의 파일로
+        while start - 1 > (starts[-1] if starts else 0) and blocks[start - 1].kind == HEADING \
+                and _VOLUME.match(blocks[start - 1].text):
+            start -= 1
+        starts.append(start)
+    back = next((i for i in top if i > units[0] and _BACK_MATTER.match(blocks[i].text)), None)
+    if back is not None:
+        starts = [s for s in starts if s < back] + [back]
+    if starts[0] != 0:
+        starts.insert(0, 0)
+    return starts
 
-    starts = [0]
-    current = 0
-    for k, (start, count) in enumerate(units):
-        if k == 0:
-            current = count
-            continue
-        gap = 1  # 사이 빈 행
-        new_chapter = _is_chapter_start(book.blocks[start].text)
-        # 장이 바뀔 때: 그 장 전체가 들어가지 않거나 이미 70% 넘게 찼으면 새 파일
-        chapter_break = new_chapter and (current + gap + chapter_size(k) > max_lines or current >= max_lines * 0.7)
-        if current + gap + count > max_lines or chapter_break:
-            starts.append(start)
-            current = count
+
+def split_sheets(lines: list[BookLine], max_lines: int = MAX_LINES_PER_SHEET) -> list[tuple[int, int]]:
+    """파일 하나의 행을 시트로 나눈다. 반환: [(시작 위치, 끝 위치 + 1), …]
+
+    max_lines 를 넘으면 시트 수 = 올림(행 수 / max_lines) 로 정하고 고르게 나눈다.
+    문단 경계(빈 행 다음 행)에서 자르고, 목표 위치 가까이에 제목이 있으면 제목 앞에서 자른다.
+    문단 사이 빈 행은 앞 시트의 끝에 남는다.
+    """
+    n = len(lines)
+    if n <= max_lines:
+        return [(0, n)]
+    count = -(-n // max_lines)
+    paragraph = [p for p in range(1, n) if lines[p].kind != KIND_BLANK and lines[p - 1].kind == KIND_BLANK]
+    sheets: list[tuple[int, int]] = []
+    start = 0
+    for k in range(count - 1, 0, -1):  # k = 이 시트 뒤에 남는 시트 수
+        target = start + (n - start) / (k + 1)
+        low, high = max(start + 1, n - k * max_lines), start + max_lines  # 이 시트도, 남은 시트도 넘치지 않게
+        allowed = [p for p in paragraph if low <= p <= high]
+        if not allowed:
+            cut = min(high, n - 1)  # 문단이 너무 길면 문단 안에서 자름
         else:
-            current += gap + count
-    # 한 단위가 max_lines 를 넘으면 문단 경계에서 더 나눈다
-    final: list[int] = []
-    for k, s in enumerate(starts):
-        end_block = starts[k + 1] - 1 if k + 1 < len(starts) else len(book.blocks) - 1
-        final.append(s)
-        first = ranges[s][0]
-        for b in range(s, end_block + 1):
-            if b in ranges and ranges[b][1] - first + 1 > max_lines and b > final[-1]:
-                final.append(b)
-                first = ranges[b][0]
-    return final
-
-
-_CHAPTER_START = re.compile(r"^(\d+\s*장|제\s*\d+\s*[장부]|\d+부|프롤로그|에필로그|들어가며|나가며|머리말|맺음말|읽는 이에게|추천의 글)")
-
-
-def _is_chapter_start(text: str) -> bool:
-    return bool(_CHAPTER_START.match(text))
-
-
-def part_line_counts(lines: list[BookLine], starts: list[int]) -> list[int]:
-    ranges = block_line_ranges(lines)
-    counts = []
-    last_block = max(ranges) if ranges else 0
-    for k, s in enumerate(starts):
-        end_block = starts[k + 1] - 1 if k + 1 < len(starts) else last_block
-        blocks = [b for b in range(s, end_block + 1) if b in ranges]
-        if not blocks:
-            counts.append(0)
-            continue
-        counts.append(max(ranges[b][1] for b in blocks) - min(ranges[b][0] for b in blocks) + 1)
-    return counts
+            window = (n - start) / (k + 1) * 0.15
+            headings = [p for p in allowed if lines[p].kind == KIND_HEADING and abs(p - target) <= window]
+            cut = min(headings or allowed, key=lambda p: abs(p - target))
+        sheets.append((start, cut))
+        start = cut
+    sheets.append((start, n))
+    return sheets
 
 
 def part_lines(lines: list[BookLine], starts: list[int], index: int) -> list[BookLine]:

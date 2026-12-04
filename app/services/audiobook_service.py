@@ -20,7 +20,7 @@ from app.services.docx_parser import ManuscriptParseError
 logger = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
-MAX_LINES = audiobook_script.MAX_LINES_PER_FILE
+MAX_LINES = audiobook_script.MAX_LINES_PER_SHEET  # 시트당
 
 
 class AudiobookError(Exception):
@@ -305,10 +305,10 @@ def summary(book: dict | None) -> dict | None:
 def parts_view(book: dict, project: Project, day: date | None = None) -> list[dict]:
     lines = _lines_objects(book)
     starts = _starts(book)
-    counts = audiobook_script.part_line_counts(lines, starts)
     seq = 0
     out = []
-    for k, (part, count) in enumerate(zip(book["parts"], counts)):
+    for k, part in enumerate(book["parts"]):
+        part_lines = audiobook_script.part_lines(lines, starts, k)
         start_block = book["blocks"][part["start_block"]]
         end_block_idx = (starts[k + 1] - 1) if k + 1 < len(starts) else len(book["blocks"]) - 1
         last_heading = next((book["blocks"][b]["text"] for b in range(end_block_idx, part["start_block"] - 1, -1)
@@ -323,14 +323,15 @@ def parts_view(book: dict, project: Project, day: date | None = None) -> list[di
                                                          project.book_number, seq, project.narrator,
                                                          project.worker, day)
         out.append({
-            "index": k, "seq": seq if part["include"] else None, "lines": count,
-            "over": count > MAX_LINES, "start_title": start_block["text"], "last_heading": last_heading,
+            "index": k, "seq": seq if part["include"] else None, "lines": len(part_lines),
+            "sheets": len(audiobook_script.split_sheets(part_lines)),
+            "chars": audiobook_xlsx.char_count([ln.to_dict() for ln in part_lines]), "start_title": start_block["text"], "last_heading": last_heading,
             "page_from": part["page_from"], "page_to": part["page_to"],
             "page_exact": part.get("page_exact") and not part.get("page_edited"),
             "page_edited": part.get("page_edited", False),
             "include": part["include"], "filename": filename, "problems": problems,
             "uploaded_at": part.get("uploaded_at", ""), "uploaded_filename": part.get("uploaded_filename", ""),
-            "review": sum(1 for ln in audiobook_script.part_lines(lines, starts, k) if ln.flags),
+            "review": sum(1 for ln in part_lines if ln.flags),
         })
     return out
 
@@ -401,8 +402,9 @@ def part_xlsx(project: Project, book: dict, index: int, marks: bool = True) -> t
     if view["problems"]:
         raise AudiobookError("파일명을 만들 수 없습니다. 먼저 입력해 주세요: " + ", ".join(view["problems"]))
     lines = audiobook_script.part_lines(_lines_objects(book), _starts(book), index)
-    data = audiobook_xlsx.write_part([ln.to_dict() for ln in lines], project.narrator, marks=marks)
-    logger.info("오디오북 XLSX: project=%s, %s (%s행)", project.id, view["filename"], len(lines))
+    sheets = audiobook_script.split_sheets(lines)
+    data = audiobook_xlsx.write_part([ln.to_dict() for ln in lines], project.narrator, marks=marks, sheets=sheets)
+    logger.info("오디오북 XLSX: project=%s, %s (%s행, 시트 %s장)", project.id, view["filename"], len(lines), len(sheets))
     return data, view["filename"]
 
 

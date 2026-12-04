@@ -164,7 +164,8 @@ def test_audiobook_flow(client):
 
     page = client.get("/projects/1/audiobook")
     assert page.status_code == 200
-    assert "파일 목록" in page.text and "자동분할은 파일당 900행 이내로 분할을 진행합니다" in page.text
+    assert "파일 목록" in page.text and "<strong>장 단위</strong>로 파일을 나눕니다" in page.text
+    assert "<strong>시트당 900행</strong>" in page.text and "<th>시트</th>" in page.text
     assert "파일 나누는 위치" not in page.text and "검토 목록" not in page.text
     assert "book_테스트 책_(5~" in page.text  # 차례 쪽 번호로 시작 쪽
 
@@ -196,6 +197,103 @@ def test_audiobook_flow(client):
     assert z.status_code == 200
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
     assert names == [f"book_테스트 책_(11~57)_07-1_홍길동_{today}율아.xlsx"]
+
+
+# ---------------------------------------------------------------- 파일(장 단위) · 시트(900행) 나누기
+
+
+def _book(*items) -> tuple[audiobook_parser.ParsedBook, list]:
+    """("H", 제목) 은 1단계 제목, ("h", 제목) 은 소제목, 문자열은 문단."""
+    blocks = []
+    for i, item in enumerate(items):
+        if isinstance(item, tuple):
+            blocks.append(audiobook_parser.Block(audiobook_parser.HEADING, item[1], i, 1 if item[0] == "H" else 3))
+        else:
+            blocks.append(audiobook_parser.Block(audiobook_parser.PARAGRAPH, item, i))
+    book = audiobook_parser.ParsedBook("책", blocks, [], [], 30)
+    return book, audiobook_script.build_lines(book)
+
+
+def _texts(book, starts):
+    return [book.blocks[s].text for s in starts]
+
+
+def test_parts_by_chapter_with_front_and_back_matter():
+    book, lines = _book(("H", "머리말"), "앞 문단.", ("H", "프롤로그"), "프롤로그 문단.",
+                        ("H", "1부"), ("H", "1장"), ("H", "장 이름"), "본문.", ("h", "소제목"), "본문.",
+                        ("H", "제2장"), "본문.", ("H", "2부"), ("H", "3장"), "본문.",
+                        ("H", "에필로그"), "끝 문단.", ("H", "4장"), "부록 같은 뒷글.")
+    starts = audiobook_script.propose_parts(book, lines)
+    # 앞부분 하나 · 부 제목은 첫 장 파일로 · 에필로그부터 끝까지 하나
+    assert _texts(book, starts) == ["머리말", "1부", "제2장", "2부", "에필로그"]
+
+
+def test_parts_fallbacks():
+    first, lines = _book(("H", "1장"), "본문.", ("H", "2장"), "본문.")
+    assert _texts(first, audiobook_script.propose_parts(first, lines)) == ["1장", "2장"]  # 앞부분 없음
+    volumes, lines = _book(("H", "들어가며"), "앞.", ("H", "1부"), "본문.", ("H", "2부"), "본문.")
+    assert _texts(volumes, audiobook_script.propose_parts(volumes, lines)) == ["들어가며", "1부", "2부"]
+    plain, lines = _book(("H", "봄"), "본문.", ("H", "여름"), "본문.", ("H", "에필로그"), "끝.")
+    assert audiobook_script.propose_parts(plain, lines) == [0]  # 장 제목이 없으면 파일 하나
+
+
+def _paragraph_lines(paragraphs: int, size: int, heading_at: set[int] = frozenset()):
+    lines = []
+    for k in range(paragraphs):
+        if lines:
+            lines.append(audiobook_script.BookLine("blank"))
+        if k in heading_at:
+            lines.append(audiobook_script.BookLine("heading", f"제목 {k}", f"제목 {k}"))
+            lines.append(audiobook_script.BookLine("blank"))
+        for j in range(size):
+            lines.append(audiobook_script.BookLine("sentence", f"문단{k} 문장{j}.", f"문단 {k} 문장 {j}."))
+    return lines
+
+
+def test_split_sheets_even_at_paragraph_boundaries():
+    max_lines = audiobook_script.MAX_LINES_PER_SHEET
+    assert audiobook_script.split_sheets(_paragraph_lines(90, 9)) == [(0, 899)]  # 900행 이하면 시트 하나
+    lines = _paragraph_lines(200, 9)  # 1999행 → 3장
+    sheets = audiobook_script.split_sheets(lines)
+    assert len(sheets) == 3 and sheets[0][0] == 0 and sheets[-1][1] == len(lines)
+    assert all(a[1] == b[0] for a, b in zip(sheets, sheets[1:]))  # 빠지거나 겹치는 행 없음
+    sizes = [end - start for start, end in sheets]
+    assert max(sizes) <= max_lines and max(sizes) - min(sizes) <= 20  # 고르게
+    for start, _ in sheets[1:]:  # 문단 첫 행에서 시작, 빈 행은 앞 시트 끝
+        assert lines[start].kind != "blank" and lines[start - 1].kind == "blank"
+
+
+def test_split_sheets_prefers_heading_near_target():
+    lines = _paragraph_lines(100, 9, heading_at={52})  # 목표(약 500행) 근처 제목
+    sheets = audiobook_script.split_sheets(lines)
+    assert len(sheets) == 2 and lines[sheets[1][0]].kind == "heading"
+
+
+def test_sheet_name_with_range_and_limit():
+    assert audiobook_xlsx.sheet_name("홍길동", 1, 812) == "홍길동성우님(1_812)"
+    long = audiobook_xlsx.sheet_name("가" * 40, 1801, 2700)
+    assert long == "가" * 20 + "(1801_2700)" and len(long) == 31  # 라인 범위는 남기고 이름 뒤쪽을 자름
+
+
+def test_multi_sheet_xlsx_index_and_round_trip():
+    from app.services import audiobook_upload
+    lines = [ln.to_dict() for ln in _paragraph_lines(120, 9)]  # 1199행 → 2장
+    lines[1000]["flags"] = ["join_uncertain"]
+    sheets = audiobook_script.split_sheets([audiobook_script.BookLine(**ln) for ln in lines])
+    data = audiobook_xlsx.write_part(lines, "홍길동", sheets=sheets).getvalue()
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    (a, b), (c, d) = sheets
+    assert wb.sheetnames == ["시트목록", f"홍길동성우님(1_{b})", f"홍길동성우님({c + 1}_{d})"]
+    index, second = wb["시트목록"], wb.worksheets[2]
+    assert index["A2"].value == f"홍길동성우님(1_{b})" and index["A2"].hyperlink.location == f"'홍길동성우님(1_{b})'!A1"
+    assert index["D2"].value == b and index["D3"].value == d - c and index["D4"].value == len(lines)
+    assert index["E4"].value == audiobook_xlsx.char_count(lines) > 0
+    assert second["B4"].value == c + 1 and second["D4"].value == c + 1  # 라인 번호는 파일 안에서 이어짐
+    assert second["C2"].value.startswith("책내용 원본") and second.freeze_panes == "A4"
+    assert [ws.sheet_view.tabSelected for ws in wb.worksheets] == [True, False, False]
+    # 다시 올리면 시트목록은 건너뛰고 시트 하나짜리와 똑같이 읽힘
+    single = audiobook_xlsx.write_part(lines, "홍길동").getvalue()
+    assert audiobook_upload.read_rows(data) == audiobook_upload.read_rows(single)
 
 
 def test_audiobook_split_and_exclude(client):

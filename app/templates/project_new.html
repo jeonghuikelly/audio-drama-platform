@@ -26,7 +26,7 @@
     <label class="check"><input type="radio" name="project_type" value="drama" {% if form.project_type != "audiobook" %}checked{% endif %} data-type-radio>
       오디오드라마 <span class="muted small">— 웹소설 → AI 대본 변환(화자·장소), 인물표, 배역별 TTS</span></label>
     <label class="check"><input type="radio" name="project_type" value="audiobook" {% if form.project_type == "audiobook" %}checked{% endif %} data-type-radio>
-      오디오북 <span class="muted small">— 책 원고 → 원본 검수(문장 분리)·읽을 내용, 성우 1명, 파일당 900행</span></label>
+      오디오북 <span class="muted small">— 책 원고 → 원본 검수(문장 분리)·읽을 내용, 성우 1명, 장 단위 파일·시트당 900행</span></label>
   </div>
 
   <div class="audiobook-fields" data-audiobook-fields>
