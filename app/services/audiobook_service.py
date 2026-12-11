@@ -317,11 +317,10 @@ def parts_view(book: dict, project: Project, day: date | None = None) -> list[di
         problems = []
         if part["include"]:
             seq += 1
-            problems = _filename_problems(project, part)
+            problems = _filename_problems(project)
             if not problems:
                 filename = audiobook_xlsx.build_filename(project.title, part["page_from"], part["page_to"],
-                                                         project.book_number, seq, project.narrator,
-                                                         project.worker, day)
+                                                         project.book_number, seq, project.worker, day)
         out.append({
             "index": k, "seq": seq if part["include"] else None, "lines": len(part_lines),
             "sheets": len(audiobook_script.split_sheets(part_lines)),
@@ -336,15 +335,9 @@ def parts_view(book: dict, project: Project, day: date | None = None) -> list[di
     return out
 
 
-def _filename_problems(project: Project, part: dict) -> list[str]:
-    problems = []
-    if not project.book_number:
-        problems.append("도서번호")
-    if not project.narrator:
-        problems.append("성우 이름")
-    if part.get("page_from") is None or part.get("page_to") is None:
-        problems.append("쪽 범위")
-    return problems
+def _filename_problems(project: Project) -> list[str]:
+    """파일명을 만들 수 없게 하는 빠진 값. 도서번호만 필수 — 쪽 범위는 비면 파일명에서 빠지고, 성우는 시트 이름에만 씀."""
+    return [] if project.book_number else ["도서번호"]
 
 
 def headings_view(book: dict) -> list[dict]:

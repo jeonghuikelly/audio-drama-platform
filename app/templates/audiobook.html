@@ -48,11 +48,11 @@
 
 <section class="card" id="meta">
   <h2>파일명 정보</h2>
-  <p class="hint">파일명: <code>book_{작품명}_({시작쪽}~{끝쪽})_{도서번호}-{순번}_{성우}_{YYMMDD}{작업자명}.xlsx</code> · 시트 이름: <code>{성우}성우님</code></p>
+  <p class="hint">파일명: <code>book_{작품명}_({시작쪽}~{끝쪽})_{도서번호}-{순번}_{YYMMDD}{작업자명}.xlsx</code> (쪽 범위는 비면 빠짐) · 시트 이름: <code>{성우}성우님</code> (성우는 선택, 비우면 <code>성우님</code>)</p>
   <form class="form" method="post" action="/projects/{{ project.id }}/audiobook/meta">
     <div class="range-row">
       <label>도서번호 <input name="book_number" type="text" maxlength="20" value="{{ project.book_number }}" placeholder="예) 07" size="6"></label>
-      <label>성우 <input name="narrator" type="text" maxlength="30" value="{{ project.narrator }}" placeholder="예) 홍길동" size="10"></label>
+      <label title="선택 — XLSX 시트 이름({성우}성우님)에만 쓰임">성우(선택) <input name="narrator" type="text" maxlength="30" value="{{ project.narrator }}" placeholder="예) 홍길동" size="10"></label>
       <label>작업자 <input name="worker" type="text" maxlength="30" value="{{ project.worker }}" placeholder="예) 율아" size="10"></label>
       <button class="btn btn-primary" type="submit">저장</button>
     </div>
@@ -63,8 +63,10 @@
   <h2>파일 목록</h2>
   <p class="hint">자동분할은 <strong>장 단위</strong>로 파일을 나눕니다. 첫 장 앞의 앞부분(머리말·프롤로그 등)과 에필로그·맺음말 같은 뒷부분은 각각 파일 하나, 장 제목이 없는 책은 파일 하나입니다.
     파일 안에서는 <strong>시트당 {{ max_lines }}행</strong>을 넘지 않게 시트를 고르게 나누고(문단 경계), 시트가 2장 이상이면 맨 앞에 '시트목록'이 들어갑니다. 시트는 파일 경계를 옮기면 다시 계산됩니다.<br>
-    쪽 번호: <strong>차례</strong> = 차례에 적힌 쪽, <strong>추정</strong> = 글자 수로 계산한 쪽(원본 책과 맞춰 고쳐 주세요).
-    끝 쪽은 다음 파일 시작 쪽 − 1로 채웁니다. 순번은 '포함'한 파일 순서대로 1부터 붙습니다.<br>
+    <strong>쪽 범위</strong>(선택): 이 파일이 원본 종이책의 몇 쪽부터 몇 쪽까지인지 — <strong>파일명에만</strong> 들어가 녹음·검수 때 책과 맞춰 보는 데 씁니다.
+    비워 두면 파일명에서 빠지고 내려받기는 그대로 됩니다. 원고에 차례 쪽이 있으면 자동으로 채워집니다(<strong>차례</strong> = 차례에 적힌 쪽, <strong>추정</strong> = 글자 수로 계산한 쪽, 끝 쪽 = 다음 파일 시작 쪽 − 1).<br>
+    <strong>검토</strong>: 자동 변환이 확인해 달라고 노란 칸·메모로 표시한 행 수(띄어쓰기·줄 나누기·추가한 마침표 등, 종류별 개수는 위 '원고 정리 결과'). 확인하라는 표시일 뿐 내려받기를 막지 않으며, '검토 표시 없이 ZIP'은 노란 칸·메모를 뺀 깨끗한 파일입니다.
+    순번은 '포함'한 파일 순서대로 1부터 붙습니다.<br>
     <strong>수정본 올리기</strong>: 내려받은 파일을 수정원칙에 따라 고쳐 저장한 뒤, 그 파일 행의 [수정본 올리기]로 올리면 미리보기 후 그 파일만 교체됩니다.</p>
   {% for p in parts %}
     <form id="upload-{{ p.index }}" method="post" enctype="multipart/form-data"
@@ -74,7 +76,7 @@
     <input type="hidden" name="count" value="{{ parts|length }}">
     <div class="table-wrap">
       <table class="table">
-        <thead><tr><th>#</th><th>포함</th><th>시작 제목 ~ 마지막 제목</th><th>행</th><th>시트</th><th title="읽을 내용(E열), 공백 제외">글자 수</th><th>쪽 범위</th><th>검토</th><th>파일</th><th>수정본</th></tr></thead>
+        <thead><tr><th>#</th><th>포함</th><th>시작 제목 ~ 마지막 제목</th><th>행</th><th>시트</th><th title="읽을 내용(E열), 공백 제외">글자 수</th><th title="선택: 원본 책의 쪽 — 파일명에만 들어감">쪽 범위</th><th title="확인이 필요한 행 수 (노란 칸)">검토</th><th>파일</th><th>수정본</th></tr></thead>
         <tbody>
         {% for p in parts %}
           <tr>
@@ -87,7 +89,8 @@
             <td style="white-space:nowrap">
               <input type="text" name="page_from_{{ p.index }}" value="{{ p.page_from if p.page_from is not none }}" size="4" inputmode="numeric"> ~
               <input type="text" name="page_to_{{ p.index }}" value="{{ p.page_to if p.page_to is not none }}" size="4" inputmode="numeric">
-              <span class="muted small">{{ "수정함" if p.page_edited else ("차례" if p.page_exact else "추정") }}</span>
+              {% if p.page_from is none and p.page_to is none %}<span class="muted small">없음</span>
+              {% else %}<span class="muted small">{{ "수정함" if p.page_edited else ("차례" if p.page_exact else "추정") }}</span>{% endif %}
             </td>
             <td>{% if p.review %}<span class="mark-yellow">{{ p.review }}</span>{% else %}-{% endif %}</td>
             <td class="small">

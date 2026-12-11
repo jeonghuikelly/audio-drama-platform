@@ -54,10 +54,19 @@ def test_remove_parentheses_records_edits():
 
 
 def test_build_filename_format():
-    name = audiobook_xlsx.build_filename("당신이 옳다", 11, 57, "07", 1, "홍길동", "율아", date(2026, 11, 18))
-    assert name == "book_당신이 옳다_(11~57)_07-1_홍길동_261118율아.xlsx"
-    assert "/" not in audiobook_xlsx.build_filename("a/b", 1, 2, "07", 1, "x", "", date(2026, 1, 1))
+    name = audiobook_xlsx.build_filename("당신이 옳다", 11, 57, "07", 1, "율아", date(2026, 11, 18))
+    assert name == "book_당신이 옳다_(11~57)_07-1_261118율아.xlsx"
+    assert "/" not in audiobook_xlsx.build_filename("a/b", 1, 2, "07", 1, "", date(2026, 1, 1))
     assert audiobook_xlsx.sheet_name("홍길동") == "홍길동성우님"
+
+
+def test_build_filename_without_pages():
+    """쪽 범위는 선택: 하나라도 비면 파일명에서 '(시작~끝)_' 부분만 빠진다."""
+    day = date(2026, 12, 11)
+    assert audiobook_xlsx.build_filename("당신이 옳다", None, None, "07", 1, "관식", day) \
+        == "book_당신이 옳다_07-1_261211관식.xlsx"
+    assert audiobook_xlsx.build_filename("당신이 옳다", 11, None, "07", 2, "", day) \
+        == "book_당신이 옳다_07-2_261211.xlsx"
 
 
 # ---------------------------------------------------------------- 줄 잇기 (W-1)
@@ -184,7 +193,7 @@ def test_audiobook_flow(client):
     today = date.today().strftime("%y%m%d")
     assert re.search(r"filename\*=UTF-8''", disp)
     from urllib.parse import unquote
-    assert unquote(disp.split("UTF-8''")[1]) == f"book_테스트 책_(11~57)_07-1_홍길동_{today}율아.xlsx"
+    assert unquote(disp.split("UTF-8''")[1]) == f"book_테스트 책_(11~57)_07-1_{today}율아.xlsx"
     ws = openpyxl.load_workbook(io.BytesIO(res.content)).worksheets[0]
     assert ws.title == "홍길동성우님"
     assert ws["C2"].value.startswith("책내용 원본")
@@ -196,7 +205,7 @@ def test_audiobook_flow(client):
     z = client.get("/projects/1/audiobook.zip")
     assert z.status_code == 200
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
-    assert names == [f"book_테스트 책_(11~57)_07-1_홍길동_{today}율아.xlsx"]
+    assert names == [f"book_테스트 책_(11~57)_07-1_{today}율아.xlsx"]
 
 
 # ---------------------------------------------------------------- 파일(장 단위) · 시트(900행) 나누기
@@ -312,7 +321,7 @@ def test_audiobook_split_and_exclude(client):
     client.post("/projects/1/audiobook/parts", data={
         "count": "2", "page_from_0": "5", "page_to_0": "8", "page_from_1": "9", "page_to_1": "25", "include_1": "1"})
     page = client.get("/projects/1/audiobook").text
-    assert "_(9~25)_07-1_홍길동_" in page
+    assert "_(9~25)_07-1_" in page
     assert client.get("/projects/1/audiobook/parts/0.xlsx").status_code == 400  # 제외한 파일
 
     # 제목이 아닌 곳에서는 나눌 수 없음
@@ -322,16 +331,21 @@ def test_audiobook_split_and_exclude(client):
 
 
 def test_audiobook_requires_filename_fields(client):
+    """도서번호만 필수. 성우는 선택 — 파일명에 들어가지 않고, 비우면 시트 이름이 '성우님'."""
+    import io
+    import openpyxl
     _create_audiobook(client, book_number="", narrator="")
     page = client.get("/projects/1/audiobook").text
-    assert "입력 필요: 도서번호, 성우 이름" in page
+    assert "입력 필요: 도서번호<" in page and "성우 이름" not in page
     assert client.get("/projects/1/audiobook/parts/0.xlsx").status_code == 400
     bad = client.post("/projects/1/audiobook/meta", data={"book_number": "07/../", "narrator": "a", "worker": ""})
     assert bad.status_code == 400
-    ok = client.post("/projects/1/audiobook/meta", data={"book_number": "07", "narrator": "홍길동", "worker": ""},
+    ok = client.post("/projects/1/audiobook/meta", data={"book_number": "07", "narrator": "", "worker": ""},
                      follow_redirects=False)
     assert ok.status_code == 303
-    assert client.get("/projects/1/audiobook/parts/0.xlsx").status_code == 200
+    res = client.get("/projects/1/audiobook/parts/0.xlsx")
+    assert res.status_code == 200
+    assert openpyxl.load_workbook(io.BytesIO(res.content)).sheetnames[-1].startswith("성우님")
 
 
 def test_type_locked_after_work_started(client):
@@ -548,3 +562,29 @@ def test_regenerate_needs_confirm_after_upload(client):
     ok = client.post("/projects/1/audiobook/regenerate", data={"confirm": "1"}, follow_redirects=False)
     assert ok.status_code == 303
     assert not any(ln["text"] == "바뀐 문장." for ln in audiobook_service.load_book(1)["lines"])
+
+
+def test_audiobook_downloads_without_page_range(client):
+    """쪽 범위를 비워도 파일별 XLSX·ZIP 모두 받을 수 있다 (DOCX 처럼 쪽 번호가 없는 원고)."""
+    import io
+    import zipfile
+    _create_audiobook(client)
+    client.get("/projects/1/audiobook")
+    from app.services import audiobook_service
+    count = len(audiobook_service.load_book(1)["parts"])
+    data = {"count": str(count)}
+    for k in range(count):
+        data.update({f"page_from_{k}": "", f"page_to_{k}": "", f"include_{k}": "1"})
+    client.post("/projects/1/audiobook/parts", data=data)
+    assert all(p["page_from"] is None and p["page_to"] is None for p in audiobook_service.load_book(1)["parts"])
+
+    page = client.get("/projects/1/audiobook").text
+    assert "입력 필요" not in page
+    assert "_07-1_" in page and "_(" not in page.split("파일 목록")[1].split("백업")[0]
+    one = client.get("/projects/1/audiobook/parts/0.xlsx")
+    assert one.status_code == 200
+    for marks in ("", "?marks=0"):
+        res = client.get(f"/projects/1/audiobook.zip{marks}")
+        assert res.status_code == 200
+        names = zipfile.ZipFile(io.BytesIO(res.content)).namelist()
+        assert len(names) == count and all("_(" not in n for n in names)

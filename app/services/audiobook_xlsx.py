@@ -43,12 +43,16 @@ def char_count(lines: list[dict]) -> int:
     return sum(len(re.sub(r"\s", "", ln.get("read") or "")) for ln in lines if ln.get("kind") != "blank")
 
 
-def build_filename(title: str, page_from: int, page_to: int, book_number: str, seq: int,
-                   narrator: str, worker: str, day: date | None = None) -> str:
-    """book_{작품명}_({시작쪽}~{끝쪽})_{도서번호}-{순번}_{성우}_{YYMMDD}{작업자명}.xlsx"""
+def build_filename(title: str, page_from: int | None, page_to: int | None, book_number: str, seq: int,
+                   worker: str, day: date | None = None) -> str:
+    """book_{작품명}_({시작쪽}~{끝쪽})_{도서번호}-{순번}_{YYMMDD}{작업자명}.xlsx (성우 이름은 넣지 않음, 시트 이름에만)
+
+    쪽 범위는 선택: 시작·끝 쪽이 둘 다 있을 때만 넣고, 하나라도 비면 `({시작쪽}~{끝쪽})_` 부분을 뺀다.
+    """
     day = day or date.today()
     safe_title = _UNSAFE.sub("_", title).strip() or "작품"
-    name = (f"book_{safe_title}_({page_from}~{page_to})_{book_number}-{seq}_{narrator}_"
+    pages = f"({page_from}~{page_to})_" if page_from is not None and page_to is not None else ""
+    name = (f"book_{safe_title}_{pages}{book_number}-{seq}_"
             f"{day.strftime('%y%m%d')}{worker}.xlsx")
     return _UNSAFE.sub("_", name)
 

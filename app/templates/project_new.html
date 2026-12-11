@@ -32,10 +32,10 @@
   <div class="audiobook-fields" data-audiobook-fields>
     <div class="range-row">
       <label>도서번호 <input name="book_number" type="text" maxlength="20" value="{{ form.book_number }}" placeholder="예) 07" size="6"></label>
-      <label>성우 <input name="narrator" type="text" maxlength="30" value="{{ form.narrator }}" placeholder="예) 홍길동" size="10"></label>
+      <label title="선택 — XLSX 시트 이름({성우}성우님)에만 쓰임">성우(선택) <input name="narrator" type="text" maxlength="30" value="{{ form.narrator }}" placeholder="예) 홍길동" size="10"></label>
       <label>작업자 <input name="worker" type="text" maxlength="30" value="{{ form.worker }}" placeholder="예) 율아" size="10"></label>
     </div>
-    <p class="hint">오디오북 파일명에 들어갑니다: book_작품명_(11~57)_<strong>도서번호</strong>-1_<strong>성우</strong>_YYMMDD<strong>작업자</strong>.xlsx · 나중에 바꿀 수 있습니다.</p>
+    <p class="hint">오디오북 파일명에 들어갑니다: book_작품명_(11~57)_<strong>도서번호</strong>-1_YYMMDD<strong>작업자</strong>.xlsx · 성우는 선택(XLSX 시트 이름 <strong>성우</strong>성우님에만) · 나중에 바꿀 수 있습니다.</p>
   </div>
 
   <label for="title">작품명 <span class="req">*</span></label>

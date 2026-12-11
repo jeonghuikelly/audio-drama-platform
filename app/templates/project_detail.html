@@ -52,7 +52,7 @@
       {% if project.is_audiobook %}
       <div class="range-row">
         <label>도서번호 <input name="book_number" type="text" maxlength="20" value="{{ edit_form.book_number }}" size="6"></label>
-        <label>성우 <input name="narrator" type="text" maxlength="30" value="{{ edit_form.narrator }}" size="10"></label>
+        <label title="선택 — XLSX 시트 이름({성우}성우님)에만 쓰임">성우(선택) <input name="narrator" type="text" maxlength="30" value="{{ edit_form.narrator }}" size="10"></label>
         <label>작업자 <input name="worker" type="text" maxlength="30" value="{{ edit_form.worker }}" size="10"></label>
       </div>
       {% endif %}
