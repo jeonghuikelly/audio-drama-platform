@@ -262,3 +262,78 @@ def test_deleting_confirmed_project_needs_check(client, two_works):  # noqa: F81
     res = client.post("/projects/delete", data={"project_ids": [pid], "allow_confirmed": "1"}, follow_redirects=False)
     assert "deleted=1" in res.headers["location"]
     assert client.get(f"/projects/{pid}").status_code == 404
+
+
+# ---------------------------------------------------------------- 확정 삭제
+
+
+def test_unconfirm_latest_stage_deletes_versions(client, two_works):  # noqa: F811
+    pid = two_works
+    _confirm(client, pid, "1")
+    _confirm(client, pid, "2")
+    page = client.get(f"/projects/{pid}").text
+    assert "확정 차수 삭제" in page and 'formaction="/projects/%d/stage/unconfirm"' % pid in page
+    assert 'data-label="2차" data-confirmed="1"' in page and 'data-label="3차" data-confirmed=""' in page
+    before = script_store.load_working(pid, 1).script.to_dict()
+    db = SessionLocal()
+    files = [project_files.version_file(pid, v.work, v.filename)
+             for v in db.scalars(select(ScriptVersion).where(ScriptVersion.project_id == pid, ScriptVersion.stage == "2"))]
+    db.close()
+    assert len(files) == 2 and all(f.exists() for f in files)
+
+    for stage, msg in (("1", "1차는 삭제할 수 없습니다. 가장 나중 차수(2차)의 확정만"), ("3", "3차는 삭제할 수 없습니다")):
+        res = client.post(f"/projects/{pid}/stage/unconfirm", data={"stage": stage})
+        assert res.status_code == 400 and msg in res.text
+
+    res = client.post(f"/projects/{pid}/stage/unconfirm", data={"stage": "2"}, follow_redirects=False)
+    assert res.status_code == 303 and "unconfirmed=2" in res.headers["location"] and "versions=2" in res.headers["location"]
+    assert "2차 확정을 삭제했습니다. (확정 버전 2개 삭제" in client.get(res.headers["location"]).text
+    assert [s for _, _, s, _ in _stage_versions(pid)] == ["1", "1"]
+    db = SessionLocal()
+    try:
+        assert not list(db.scalars(select(ScriptVersion).where(ScriptVersion.project_id == pid,
+                                                               ScriptVersion.note.like("2차%"))))  # 버전 목록에서 사라짐
+        assert stage_service.current(db, pid) == "1"
+    finally:
+        db.close()
+    assert not any(f.exists() for f in files)  # 버전 파일도 백업 없이 삭제
+    assert script_store.load_working(pid, 1).script.to_dict() == before  # 작업본 내용 그대로
+
+    assert client.post(f"/projects/{pid}/stage/unconfirm", data={"stage": "1"}, follow_redirects=False).status_code == 303
+    assert _stage_versions(pid) == []
+    page = client.get(f"/projects/{pid}").text
+    assert "아직 확정한 차수가 없습니다" in page and "확정 차수 삭제" not in page
+    res = client.post(f"/projects/{pid}/stage/unconfirm", data={"stage": "1"})
+    assert res.status_code == 400 and "삭제할 차수 확정이 없습니다" in res.text
+
+
+def test_unconfirm_removes_that_stage_bible(client, project_ready):  # noqa: F811
+    pid = project_ready  # 1차 확정됨
+    assert client.post(f"/projects/{pid}/bible/generate", data={"stage": "1"}, follow_redirects=False).status_code == 303
+    assert bible_service.stages_with_bible(pid) == ["1"]
+    assert 'data-bible="초안"' in client.get(f"/projects/{pid}").text  # 확인창: '1차 인물표(초안)도 삭제됩니다'
+
+    res = client.post(f"/projects/{pid}/stage/unconfirm", data={"stage": "1"}, follow_redirects=False)
+    assert "bible=1" in res.headers["location"]
+    assert "1차 인물표(초안)도 삭제했습니다" in client.get(res.headers["location"]).text
+    assert bible_service.stages_with_bible(pid) == []
+    assert not project_files.bible_stage_dir(pid, "1").exists()
+    assert not any(p.name.startswith(".deleting-") for p in project_files.bible_dir(pid).iterdir())
+    from app.models.bible_job import BibleJob
+    db = SessionLocal()
+    try:
+        assert not list(db.scalars(select(BibleJob).where(BibleJob.project_id == pid, BibleJob.stage == "1")))
+    finally:
+        db.close()
+
+
+def test_unconfirm_blocked_during_ai(client, two_works):  # noqa: F811
+    pid = two_works
+    _confirm(client, pid, "1")
+    db = SessionLocal()
+    db.add(ConversionJob(project_id=pid, seq=9, work=1, status=JOB_RUNNING, model="m", effort="medium"))
+    db.commit()
+    db.close()
+    res = client.post(f"/projects/{pid}/stage/unconfirm", data={"stage": "1"})
+    assert res.status_code == 400 and "변환이 끝난 뒤 확정을 삭제해 주세요" in res.text
+    assert len(_stage_versions(pid)) == 2

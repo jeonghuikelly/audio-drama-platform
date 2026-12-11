@@ -208,8 +208,12 @@ RULES: dict[str, dict[str, tuple[str, str]]] = {
     "manuscript_replace": {"convert": (PROJECT, _MANUSCRIPT), "bible": (PROJECT, _MANUSCRIPT)},
     "stage_confirm": {"convert": (PROJECT, "AI 변환이 진행 중입니다. 변환이 끝난 뒤 확정해 주세요."),
                       "bible": (PROJECT, "인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 확정해 주세요.")},
+    "stage_unconfirm": {"convert": (PROJECT, "AI 변환이 진행 중입니다. 변환이 끝난 뒤 확정을 삭제해 주세요."),
+                        "bible": (PROJECT, "인물표·장소표를 생성하는 중입니다. 생성이 끝난 뒤 확정을 삭제해 주세요.")},
     "project_delete": {"convert": (PROJECT, "AI 작업이 진행 중이라 삭제하지 않았습니다."),
                        "bible": (PROJECT, "AI 작업이 진행 중이라 삭제하지 않았습니다.")},
+    "project_rerun": {"convert": (PROJECT, "AI 작업이 진행 중이라 재실행하지 않았습니다. 작업이 끝나거나 중단된 뒤 다시 해 주세요."),
+                      "bible": (PROJECT, "AI 작업이 진행 중이라 재실행하지 않았습니다. 작업이 끝나거나 중단된 뒤 다시 해 주세요.")},
 }
 
 

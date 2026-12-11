@@ -20,4 +20,4 @@ def analyze(project: Project) -> ParsedManuscript:
     path = manuscript_path(project)
     if path is None:
         raise ManuscriptParseError("원고 파일이 없습니다.")
-    return parse_docx(path)
+    return parse_docx(path, project.title)

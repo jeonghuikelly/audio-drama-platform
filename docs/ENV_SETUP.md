@@ -20,7 +20,7 @@ git clone <저장소 SSH 주소> ~/projects/audio-drama-platform
 cd ~/projects/audio-drama-platform
 python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 cp .env.example .env   # 아래 2장 값을 채운다
-.venv/bin/pytest -q    # 281개 통과 확인
+.venv/bin/pytest -q    # 301개 통과 확인
 ```
 Git 에 없는 것 — 필요하면 직접 복사: `.env`, `data/`(DB·업로드 원고), `docs/samples/`(샘플 원고·정답 대본, 정확도 측정용).
 

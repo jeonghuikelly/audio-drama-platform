@@ -20,6 +20,8 @@ EXPECTED = {
     "script_upload": ("work", None),
     "manuscript_replace": ("project", "project"),
     "project_delete": ("project", "project"),
+    "project_rerun": ("project", "project"),
+    "stage_unconfirm": ("project", "project"),
     "stage_confirm": ("project", "project"),
 }
 

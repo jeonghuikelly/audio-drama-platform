@@ -15,6 +15,8 @@ _TITLE_PATTERN = re.compile(
     r"^\s*(\d{1,4}\.\s*\S.*|제?\s*\d{1,4}\s*[화장]\b.*|외전\s*\d*\.?\s*\S.*|프롤로그.*|에필로그.*)$"
 )
 _TITLE_MAX_LEN = 40
+# 작품명 뒤에 붙은 화수: "당신의 이해를 돕기 위하여 1화" 의 "1화" 부분 (뒤에 부제가 와도 됨)
+_EPISODE_NO = re.compile(r"제?\s*\d{1,4}\s*화\b.*")
 
 # 출판사 조판 서식 코드: "9.5//…//", "문서//…", "고딕//…"
 _MARKUP_START = re.compile(r"^(\d+(?:\.\d+)?|문서|고딕|바탕|명조|굴림|돋움)//")
@@ -76,22 +78,24 @@ class ManuscriptParseError(Exception):
     """사용자에게 보여줄 원고 분석 오류."""
 
 
-def parse_docx(path: Path) -> ParsedManuscript:
+def parse_docx(path: Path, work_title: str = "") -> ParsedManuscript:
     try:
         doc = Document(str(path))
     except Exception as exc:
         logger.exception("DOCX 열기 실패: %s", path)
         raise ManuscriptParseError("원고 파일을 열 수 없습니다.") from exc
     texts = [p.text for p in doc.paragraphs]
-    return parse_paragraphs(texts)
+    return parse_paragraphs(texts, work_title)
 
 
-def parse_paragraphs(texts: list[str]) -> ParsedManuscript:
+def parse_paragraphs(texts: list[str], work_title: str = "") -> ParsedManuscript:
+    """work_title: 작품 이름. 원고에 "작품명 1화" 행이 있으면 작품명을 빼고 "1화" 를 화 제목으로 본다."""
     paragraphs = _strip_markup(texts)
     warnings: list[str] = []
+    named = _strip_work_title(paragraphs, work_title)
 
     toc_start, toc_titles = _find_toc(paragraphs)
-    book_title = _find_book_title(paragraphs, toc_start)
+    book_title = work_title.strip() if named else _find_book_title(paragraphs, toc_start)
 
     if toc_titles:
         episodes = _split_by_toc(paragraphs, toc_start + len(toc_titles), toc_titles, warnings)
@@ -152,6 +156,27 @@ def _strip_markup(texts: list[str]) -> list[Paragraph]:
             hint = HINT_SMALL_FONT if code[0].isdigit() else HINT_DOCUMENT
         result.append(Paragraph(index=i, text=text.strip(), hint=hint, markup=code))
     return result
+
+
+def _strip_work_title(paragraphs: list[Paragraph], work_title: str) -> bool:
+    """"작품명 N화" 행에서 작품명을 뺀다. 작품명은 작품 이름과 같은 글자일 때만 (띄어쓰기 차이는 무시).
+
+    반환: 뺀 행이 있으면 True
+    """
+    chars = [c for c in work_title if not c.isspace()]
+    if not chars:
+        return False
+    prefix = re.compile(r"^\s*" + r"\s*".join(re.escape(c) for c in chars) + r"\s*")
+    found = False
+    for p in paragraphs:
+        m = prefix.match(p.text)
+        if not m:
+            continue
+        rest = p.text[m.end():].strip()
+        if _EPISODE_NO.fullmatch(rest) and _is_title_like(rest):
+            p.text = rest
+            found = True
+    return found
 
 
 def _is_title_like(text: str) -> bool:

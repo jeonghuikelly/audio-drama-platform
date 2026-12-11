@@ -517,3 +517,67 @@ def delete_projects(db: Session, project_ids: list[int], allow_confirmed: bool =
         logger.info("작품 삭제: id=%s, title=%r", project_id, title)
         result.deleted.append(title)
     return result
+
+
+# ---------------------------------------------------------------- 재실행 (오디오드라마)
+
+
+class RerunError(Exception):
+    """재실행하지 않은 이유 (화면에 그대로 보여 줌)."""
+
+
+@dataclass
+class RerunResult:
+    title: str
+    works: int = 0  # 지운 작업본 수
+    jobs: int = 0  # 지운 변환 기록 수
+    confirmed: list[str] = field(default_factory=list)  # 지운 확정 차수 이름 (1차, 2차 …)
+
+
+def rerun(db: Session, project: Project, allow_confirmed: bool = False) -> RerunResult:
+    """원고 분석부터 다시: 원고는 그대로 두고, 분석 뒤에 생긴 작업 결과를 모두 지워 '원고 업로드 완료'로 되돌린다.
+
+    - 지우는 것 — DB: AI 변환 기록, 인물표 생성 기록, 대본 버전(차수 확정 포함), 작업본 묶임
+                  파일: 작업본 전부(버전·올린 XLSX 미리보기), 변환 결과·캐시, 차수별 인물표·백업
+    - 남기는 것 — 작품 정보, 원고, 원고 조각, PDF 원본, 원고 교체 백업
+    원고 분석은 화면을 열 때마다 새로 하므로 지운 뒤 바로 새 분석이 보인다. AI 변환은 사람이 다시 시작한다.
+    차수 확정 버전이 있으면 allow_confirmed 일 때만 지운다. (되돌릴 수 없음)
+    """
+    if project.is_audiobook:
+        raise RerunError("재실행은 오디오드라마 작품에만 있습니다.")
+    if not project.stored_filename:
+        raise RerunError("원고가 없어 재실행할 수 없습니다. 먼저 원고를 올려 주세요.")
+    if reason := ai_job.blocking(db, project.id, "project_rerun"):
+        raise RerunError(reason)
+    confirmed = stage_service.confirmed_stages(db, project.id)
+    if confirmed and not allow_confirmed:
+        raise RerunError("차수 확정 버전이 있어 재실행하지 않았습니다. 확정 버전 삭제에 동의한 뒤 다시 해 주세요.")
+    result = RerunResult(project.title, works=len(script_store.list_works(project.id)),
+                         confirmed=[stage_service.label(s) for s in confirmed])
+    result.jobs = len(list(db.scalars(select(ConversionJob.id).where(ConversionJob.project_id == project.id))))
+    # 1) 파일을 한 번에 옮긴다. 실패하면 아무것도 바뀌지 않는다.
+    try:
+        moved = project_files.detach_results(project.id)
+    except OSError as exc:
+        logger.exception("재실행 실패 (폴더를 옮기지 못함): id=%s", project.id)
+        raise RerunError("작업본·인물표 파일이 다른 프로그램에서 열려 있어 재실행하지 못했습니다. 닫은 뒤 다시 해 주세요.") from exc
+    # 2) DB 기록 삭제. 실패하면 파일을 되돌린다.
+    try:
+        work_binding.forget_project(db, project.id)
+        for model in (ConversionJob, BibleJob, ScriptVersion):
+            db.execute(delete(model).where(model.project_id == project.id))
+        project.updated_at = datetime.now()
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("재실행 실패 (DB): id=%s", project.id)
+        try:
+            project_files.restore_results(moved)
+        except OSError:
+            logger.exception("재실행: 옮긴 폴더를 되돌리지 못했습니다: id=%s %s", project.id, moved)
+        raise
+    # 3) 옮겨 둔 폴더를 지운다.
+    project_files.purge_results(moved)
+    logger.info("재실행: id=%s, title=%r, 작업본 %s개, 변환 기록 %s개, 확정 차수 %s",
+                project.id, project.title, result.works, result.jobs, result.confirmed)
+    return result

@@ -16,7 +16,7 @@
   │   ── 오디오북 ──
   ├── audiobook/book.json          오디오북 대본 (+ backup/, pending_upload.json)
   │
-  └── .deleting-script-2-{8자}/    지우는 중인 작업본 폴더
+  └── .deleting-script-2-{8자}/    지우는 중인 작업본 폴더 (재실행 때는 .deleting-conversion-…, .deleting-bible-… 도)
   data/uploads/.deleting-{작품 id}-{8자}/   지우는 중인 작품 폴더
 
 새 영역(예: 목소리 배정)이 생기면 여기에 함수를 더한다. 다른 곳에서 경로를 직접 이어 붙이지 않는다.
@@ -228,6 +228,49 @@ def restore_work(project_id: int, work: int, moved: Path | None) -> None:
         moved.rename(work_dir(project_id, work))
 
 
+def detach_results(project_id: int) -> list[tuple[Path, Path]]:
+    """재실행: 원고 분석 뒤에 생긴 것(작업본 전부, 변환 결과·캐시, 인물표)을 삭제 대기 이름으로 옮긴다.
+
+    원고·원고 조각·PDF 원본·원고 교체 백업은 그대로. 하나라도 옮기지 못하면 옮긴 것을 되돌리고 OSError.
+    반환: [(원래 위치, 옮긴 위치)] — restore_results / purge_results 에 넘긴다.
+    """
+    sources = [work_dir(project_id, w) for w in works(project_id)]
+    base = root(project_id)
+    if base.exists():  # working.json 이 없는 작업본 폴더(만들다 만 것)도 함께
+        sources += [p for p in base.iterdir() if _work_number(p.name) is not None and p not in sources]
+    sources += [conversion_dir(project_id), bible_dir(project_id)]
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for source in sources:
+            target = _detach(source, source.name)
+            if target is not None:
+                moved.append((source, target))
+    except OSError:
+        restore_results(moved)
+        raise
+    return moved
+
+
+def restore_results(moved: list[tuple[Path, Path]]) -> None:
+    for source, target in reversed(moved):
+        target.rename(source)
+
+
+def purge_results(moved: list[tuple[Path, Path]]) -> None:
+    for _, target in moved:
+        purge(target)
+
+
+def detach_bible_stage(project_id: int, stage: str) -> Path | None:
+    """차수 확정 삭제: 그 차수의 인물표 폴더(인물표·백업)를 삭제 대기 이름으로 옮긴다. 없으면 None."""
+    return _detach(bible_stage_dir(project_id, stage), f"bible-stage-{stage}")
+
+
+def restore_bible_stage(project_id: int, stage: str, moved: Path | None) -> None:
+    if moved is not None:
+        moved.rename(bible_stage_dir(project_id, stage))
+
+
 def purge(moved: Path | None) -> None:
     """옮겨 둔 폴더를 지운다. 다 지우지 못한 것은 서버를 다시 시작할 때 다시 지운다."""
     if moved is None:
@@ -244,4 +287,6 @@ def purge_leftovers() -> None:
     for path in config.UPLOAD_DIR.glob(f"{_DELETING}*"):  # 작품 폴더
         purge(path)
     for path in config.UPLOAD_DIR.glob(f"*/{_DELETING}*"):  # 작품 안의 작업본 폴더
+        purge(path)
+    for path in config.UPLOAD_DIR.glob(f"*/bible/{_DELETING}*"):  # 확정 삭제한 차수의 인물표 폴더
         purge(path)

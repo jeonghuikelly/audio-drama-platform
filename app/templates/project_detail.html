@@ -6,6 +6,8 @@
 
 {% if created %}<div class="alert alert-success">작품이 등록되었습니다.</div>{% endif %}
 {% if uploaded %}<div class="alert alert-success">원고가 업로드되었습니다.</div>{% endif %}
+{% if rerun %}<div class="alert alert-success">원고 분석부터 다시 시작합니다. 작업본 {{ rerun.works }}개, AI 변환 기록 {{ rerun.jobs }}개{% if rerun.stages %}, 차수 확정({{ rerun.stages }}){% endif %}와 인물표를 지웠습니다.
+  아래 '원고 분석'에서 화 나누기를 확인한 뒤 AI 대본 변환을 시작해 주세요.</div>{% endif %}
 {% if replaced %}<div class="alert alert-success">{% if request.query_params.get("part") %}원고 조각 {{ request.query_params.get("part") }}을(를) 수정한 Word로 교체하고 합친 원고를 다시 만들었습니다. 이전 조각과 합친 원고는 백업해 두었습니다.{% else %}원고를 수정한 Word로 교체했습니다. 이전 원고는 백업해 두었습니다.{% endif %}</div>{% endif %}
 {% if updated %}<div class="alert alert-success">작품 정보가 수정되었습니다.</div>{% endif %}
 {% for kind, message in notices %}<div class="alert alert-{{ kind }}" {% if kind == "error" %}role="alert"{% endif %}>{{ message }}</div>{% endfor %}
@@ -348,6 +350,7 @@
     </form>
   </details>
   <script src="/static/js/job_history.js"></script>
+{% if stages and stages.current %}<script src="/static/js/stage_box.js"></script>{% endif %}
   {% endif %}
 </section>
 
@@ -368,7 +371,8 @@
         <form class="form stage-form" method="post" action="/projects/{{ project.id }}/stage/confirm">
           {% for ch in stages.choices %}
             <div class="stage-choice">
-              <label class="check"><input type="radio" name="stage" value="{{ ch.stage }}" {% if loop.last %}checked{% endif %}>
+              <label class="check"><input type="radio" name="stage" value="{{ ch.stage }}" {% if loop.last %}checked{% endif %}
+                                          data-label="{{ ch.label }}" data-confirmed="{{ '1' if ch.again else '' }}">
                 <strong>{{ ch.label }} 확정</strong>{% if ch.again %} <span class="muted">(다시 확정)</span>{% endif %}</label>
               {% if ch.checklist %}
                 <span class="hint">확정 체크리스트 (확인한 것만 체크, 확정을 막지는 않음, 버전 메모에 남음):</span>
@@ -379,7 +383,14 @@
           {% set review_total = works|sum(attribute="summary.review_needed") %}
           {% if review_total %}<p class="hint"><span class="mark-yellow">검토 필요 {{ review_total }}행</span>이 남아 있습니다. 그대로 확정할 수 있습니다.</p>{% endif %}
           <label class="check"><input type="checkbox" name="confirm" value="1"> 모든 작업본({{ works|length }}개)의 지금 내용을 확정 버전으로 저장</label>
-          <div class="actions-left"><button class="btn btn-primary" type="submit">차수 확정</button></div>
+          <div class="actions-left">
+            <button class="btn btn-primary" type="submit">차수 확정</button>
+            {% if stages.current %}
+            <button class="btn btn-danger" type="submit" formaction="/projects/{{ project.id }}/stage/unconfirm"
+                    data-unconfirm data-current="{{ stages.current_label }}" data-bible="{{ stages.current_bible }}"
+                    title="고른 차수의 확정 버전을 삭제합니다 (가장 나중 차수 {{ stages.current_label }}만)">확정 차수 삭제</button>
+            {% endif %}
+          </div>
         </form>
       </div>
     </div>

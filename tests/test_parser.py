@@ -131,3 +131,30 @@ def test_sample_draft_quality():
     thoughts = sum(1 for l in lines if l.type == LineType.THOUGHT)
     assert 565 <= thoughts <= 691
     assert sum(1 for l in lines if l.type == LineType.DIVIDER) == 47
+
+
+# ---------------------------------------------------------------- "작품명 N화" 행
+
+
+NAMED = ["달빛 검객 1화", " ", "첫 화 본문.", "", "", "달빛 검객 2화 재회", "", "둘째 화 본문.", "달빛 검객 3화를 보았다."]
+
+
+def test_work_title_prefix_removed_from_episode_titles():
+    m = parse_paragraphs(NAMED, "달빛 검객")
+    assert [e.title for e in m.episodes] == ["1화", "2화 재회"]
+    assert m.book_title == "달빛 검객"
+    # 작품명 뒤가 화 제목 형태가 아닌 문장은 본문 그대로
+    assert m.episodes[1].paragraphs[-1].text == "달빛 검객 3화를 보았다."
+
+
+def test_work_title_prefix_ignores_spacing():
+    m = parse_paragraphs(["달빛검객 1화", "", "본문.", "", "달빛  검객 2화", "", "본문2."], "달빛 검객")
+    assert [e.title for e in m.episodes] == ["1화", "2화"]
+
+
+def test_work_title_prefix_must_match_work_title():
+    # 작품 이름과 다른 글자면 빼지 않는다 → 화 제목을 찾지 못함
+    m = parse_paragraphs(NAMED, "다른 작품")
+    assert [e.title for e in m.episodes] == ["본문"]
+    m = parse_paragraphs(NAMED)
+    assert [e.title for e in m.episodes] == ["본문"]

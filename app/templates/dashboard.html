@@ -15,14 +15,19 @@
   함께 지우려면 '확정 버전이 있는 작품도 삭제'에 체크한 뒤 다시 삭제해 주세요.</div>{% endif %}
 {% if notice.missing %}<div class="alert alert-warn">선택한 작품 중 {{ notice.missing }}개는 이미 삭제되어 있었습니다.</div>{% endif %}
 {% if notice.none %}<div class="alert alert-error" role="alert">삭제할 작품을 선택해 주세요.</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if notice.error %}<div class="alert alert-error" role="alert">삭제 중 오류가 발생했습니다. (logs/app.log 참고)</div>{% endif %}
 
 {% if projects %}
 <form method="post" action="/projects/delete" data-delete-form>
   <div class="list-toolbar">
+    <button class="btn btn-small" type="submit" formaction="/projects/rerun" data-rerun-button disabled
+            title="오디오드라마 작품 하나만 선택: 원고는 그대로 두고 작업본·AI 변환 기록·차수 확정·인물표를 지워 원고 분석부터 다시 시작">재실행</button>
+    <input type="hidden" name="rerun_confirmed" value="" data-rerun-confirmed disabled>
     <button class="btn btn-small btn-danger" type="submit" data-delete-button disabled>선택 삭제</button>
     <label class="check inline-check"><input type="checkbox" name="allow_confirmed" value="1"> 확정 버전이 있는 작품도 삭제</label>
-    <span class="hint">체크한 작품과 관련 정보(원고·대본·AI 변환 기록·인물표·오디오북 파일)를 모두 삭제합니다. 삭제하면 되돌릴 수 없습니다.</span>
+    <span class="hint">[재실행] 오디오드라마 작품 하나를 원고 분석부터 다시 시작합니다 (원고는 그대로, 작업본·AI 변환 기록·차수 확정·인물표는 삭제).
+      [선택 삭제] 체크한 작품과 관련 정보(원고·대본·AI 변환 기록·인물표·오디오북 파일)를 모두 삭제합니다. 둘 다 되돌릴 수 없습니다.</span>
   </div>
   <div class="table-wrap">
     <table class="table">
@@ -40,7 +45,8 @@
         {% for p in projects %}
         <tr>
           <td class="col-check"><input type="checkbox" name="project_ids" value="{{ p.id }}"
-                                       data-title="{{ p.title }}" aria-label="{{ p.title }} 선택"></td>
+                                       data-title="{{ p.title }}" data-drama="{{ '' if p.is_audiobook else '1' }}"
+                                       data-confirmed="{{ confirmed.get(p.id, '') }}" aria-label="{{ p.title }} 선택"></td>
           <td><span class="badge badge-type">{{ p.type_label }}</span></td>
           <td><a href="/projects/{{ p.id }}">{{ p.title }}</a></td>
           <td>{{ p.created_at.strftime("%Y-%m-%d %H:%M") }}</td>

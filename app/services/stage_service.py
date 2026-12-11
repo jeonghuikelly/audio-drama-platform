@@ -5,18 +5,20 @@
 - 확정 뒤에 고친 내용은 다음 차수의 초안이다. (대본 내려받기 파일명 SCver{차수})
 - 확정 체크리스트: 앱 밖 일(원작사 승인·캐스팅 …)을 확인한 결과를 버전 메모에 남긴다. 확정을 막지는 않는다.
 - AI 작업 중에는 확정하지 않는다. (잠금 규칙표 ai_job.RULES 'stage_confirm')
+- 확정 삭제: 가장 나중 차수만. 그 차수의 확정 버전과 인물표를 백업 없이 지운다 → 확정하지 않은 상태처럼 (unconfirm)
 - 인물표는 두 가지만: 초안(1차 확정 대본, 각색 전 검토용) · 최종(4차 확정 대본, 목소리 배정·녹음용). BIBLE_KINDS
 """
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.models.bible_job import BibleJob
 from app.models.project import Project
 from app.models.script_version import SOURCE_CONFIRM, STAGE_LABELS, STAGES, ScriptVersion
-from app.services import ai_job, script_store
+from app.services import ai_job, project_files, script_store
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +128,63 @@ def confirm(db: Session, project: Project, stage: str, checked: list[str] | None
     return result
 
 
+@dataclass
+class UnconfirmResult:
+    stage: str
+    versions: int = 0  # 지운 확정 버전 수
+    bible: bool = False  # 그 차수의 인물표를 지웠는지
+
+
+def unconfirm(db: Session, project: Project, stage: str) -> UnconfirmResult:
+    """[확정 차수 삭제]: 가장 나중 차수의 확정을 없앤다. 백업 없이 지움 (되돌릴 수 없음)
+
+    - 그 차수의 확정 버전(같은 차수를 여러 번 확정했으면 모두)을 버전 목록과 버전 파일에서 지운다 → 확정하지 않은 상태처럼 보임
+    - 작업본 지금 내용은 그대로
+    - 그 차수의 인물표(백업 포함)와 그 차수 인물표 생성 기록도 지운다 (근거인 확정이 없어지므로)
+    - 차수는 바로 앞 차수로 돌아간다 (1차를 지우면 확정 없음)
+    """
+    if project.is_audiobook:
+        raise StageError("차수 확정은 오디오드라마에만 있습니다.")
+    cur = current(db, project.id)
+    if cur is None:
+        raise StageError("삭제할 차수 확정이 없습니다.")
+    if stage not in STAGES:
+        raise StageError("차수가 올바르지 않습니다.")
+    if stage != cur:
+        raise StageError(f"{label(stage)}는 삭제할 수 없습니다. 가장 나중 차수({label(cur)})의 확정만 삭제할 수 있습니다.")
+    if reason := ai_job.blocking(db, project.id, "stage_unconfirm"):
+        raise StageError(reason)
+    try:
+        moved = project_files.detach_bible_stage(project.id, stage)
+    except OSError as exc:
+        logger.exception("확정 삭제 실패 (인물표 폴더를 옮기지 못함): project=%s %s", project.id, stage)
+        raise StageError("인물표 파일이 다른 프로그램에서 열려 있어 삭제하지 못했습니다. 닫은 뒤 다시 해 주세요.") from exc
+    result = UnconfirmResult(stage, bible=moved is not None and (moved / "bible.json").exists())
+    files = []
+    try:
+        for v in _confirmed(db, project.id):
+            if v.stage == stage:
+                files.append(project_files.version_file(project.id, v.work, v.filename))
+                db.delete(v)
+        result.versions = len(files)
+        db.execute(delete(BibleJob).where(BibleJob.project_id == project.id, BibleJob.stage == stage))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("확정 삭제 실패 (DB): project=%s %s", project.id, stage)
+        project_files.restore_bible_stage(project.id, stage, moved)
+        raise
+    for path in files:  # DB 에서 지운 뒤 파일을 지운다. 남은 파일은 목록에 나오지 않음
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("확정 버전 파일을 지우지 못했습니다: %s", path)
+    project_files.purge(moved)
+    logger.info("차수 확정 삭제: project=%s %s 확정 버전 %s개, 인물표 %s", project.id, label(stage), result.versions,
+                "삭제" if result.bible else "없음")
+    return result
+
+
 def _checklist_note(stage: str, checked: list[str]) -> str:
     items = CHECKLIST.get(stage, ())
     if not items:
@@ -173,4 +232,6 @@ def view(db: Session, project_id: int) -> dict:
         "choices": [{"stage": s, "label": label(s), "again": s == cur, "checklist": CHECKLIST.get(s, ())}
                     for s in choices(db, project_id)],
         "confirmed_works": sorted(works_with_confirmed(db, project_id)),
+        # [확정 차수 삭제]: 가장 나중 차수만. 그 차수 인물표가 있으면 확인창에 함께 알림 ('초안'/'최종', 없으면 "")
+        "current_bible": bible_kind(cur) if cur and project_files.bible_file(project_id, cur).exists() else "",
     }

@@ -30,4 +30,4 @@ cd ~/projects/audio-drama-platform && source .venv/bin/activate && uvicorn app.m
 - 사용자는 보통 이 서버(8800, `--reload`)를 켜 두고 있다. `--reload` 는 `.py` 가 바뀌면 서버를 다시 시작하며 **진행 중인 AI 작업을 끊는다**.
   → `.py` 를 고치기 전에 진행 중인 AI 작업이 없는지 확인한다 (`docs/DEV_RULES.md` 의 '작업 중 확인').
 - 내가 따로 띄울 때는 8801 등 다른 포트, 끝나면 끈다.
-- 테스트: `.venv/bin/pytest -q` (가짜 AI 응답, 비용 없음, 임시 폴더 사용). 현재 281개 통과가 기준.
+- 테스트: `.venv/bin/pytest -q` (가짜 AI 응답, 비용 없음, 임시 폴더 사용). 현재 301개 통과가 기준.

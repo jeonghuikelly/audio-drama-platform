@@ -57,11 +57,41 @@ templates.env.filters["filesize"] = _format_size
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
+    return _render_dashboard(request, db)
+
+
+def _render_dashboard(request: Request, db: Session, error: str | None = None, status_code: int = 200):
     projects = project_service.list_projects(db)
     statuses = {p.id: project_service.status(db, p) for p in projects}  # 작품 상태 (계산값)
+    # 재실행 확인창에 쓰는 확정 차수 (오디오드라마만): 작품 id → '1차, 2차'
+    confirmed = {p.id: ", ".join(stage_service.label(s) for s in stage_service.confirmed_stages(db, p.id))
+                 for p in projects if not p.is_audiobook}
     return templates.TemplateResponse(request, "dashboard.html",
-                                      {"projects": projects, "statuses": statuses,
-                                       "status_label": project_service.status_label, "notice": _delete_notice(request)})
+                                      {"projects": projects, "statuses": statuses, "confirmed": confirmed,
+                                       "status_label": project_service.status_label, "notice": _delete_notice(request),
+                                       "error": error},
+                                      status_code=status_code)
+
+
+@router.post("/projects/rerun", response_class=HTMLResponse)
+def rerun_project(request: Request, project_ids: list[int] = Form(default=[]), rerun_confirmed: str = Form(""),
+                  db: Session = Depends(get_db)):
+    """작품 목록에서 체크한 오디오드라마 작품 하나를 원고 분석부터 다시 (project_service.rerun)."""
+    if len(project_ids) != 1:
+        return _render_dashboard(request, db, error="재실행은 오디오드라마 작품을 하나만 선택해 주세요.", status_code=400)
+    project = project_service.get_project(db, project_ids[0])
+    if project is None:
+        return _render_dashboard(request, db, error="선택한 작품을 찾을 수 없습니다.", status_code=404)
+    try:
+        result = project_service.rerun(db, project, allow_confirmed=rerun_confirmed == "1")
+    except project_service.RerunError as exc:
+        logger.warning("재실행 안 함: project=%s: %s", project.id, exc)
+        return _render_dashboard(request, db, error=f"'{project.title}': {exc}", status_code=400)
+    except Exception:
+        logger.exception("재실행 중 오류: project=%s", project.id)
+        return _render_dashboard(request, db, error="재실행 중 오류가 발생했습니다. (logs/app.log 참고)", status_code=500)
+    query = urlencode({"rerun": 1, "works": result.works, "jobs": result.jobs, "stages": ", ".join(result.confirmed)})
+    return RedirectResponse(url=f"/projects/{project.id}?{query}", status_code=303)
 
 
 def _delete_notice(request: Request) -> dict:
@@ -172,6 +202,20 @@ def _analyze_safely(project):
         return None, "원고를 분석하지 못했습니다. (logs/app.log 참고)"
 
 
+def _rerun_notice(request: Request) -> dict | None:
+    """재실행 결과 안내. (재실행 뒤 상세 주소의 ?rerun=1&works=2&jobs=3&stages=1차 로 전달)"""
+    q = request.query_params
+    if q.get("rerun") != "1":
+        return None
+    counts = {}
+    for key in ("works", "jobs"):
+        try:
+            counts[key] = max(0, int(q.get(key, "0")))
+        except ValueError:
+            counts[key] = 0
+    return {**counts, "stages": q.get("stages", "")[:50]}
+
+
 def _render_detail(
     request: Request,
     project,
@@ -216,6 +260,7 @@ def _render_detail(
             "created": request.query_params.get("created") == "1",
             "uploaded": request.query_params.get("uploaded") == "1",
             "replaced": request.query_params.get("replaced") == "1",
+            "rerun": _rerun_notice(request),
             "error": error,
             "analysis": analysis,
             "analysis_error": analysis_error,
@@ -280,8 +325,16 @@ def _bible_rows(db: Session, project, order: list[str]) -> list[dict]:
 
 
 def _stage_notices(request: Request) -> list[tuple[str, str]]:
-    """차수 확정 결과 안내 (?confirmed=1&works=1,2&review=3)."""
+    """차수 확정 결과 안내 (?confirmed=1&works=1,2&review=3), 확정 삭제 결과 안내 (?unconfirmed=2&versions=2&bible=1)."""
     q = request.query_params
+    removed = q.get("unconfirmed", "")
+    if removed in STAGES:
+        versions = q.get("versions", "0")
+        text = (f"{stage_service.label(removed)} 확정을 삭제했습니다."
+                f" (확정 버전 {int(versions) if versions.isdigit() else 0}개 삭제, 작업본 지금 내용은 그대로)")
+        if q.get("bible") == "1":
+            text += f" {stage_service.label(removed)} 인물표({stage_service.bible_kind(removed)})도 삭제했습니다."
+        return [("success", text)]
     stage = q.get("confirmed", "")
     if stage not in STAGES:
         return []
@@ -349,6 +402,27 @@ def confirm_stage(project_id: int, request: Request, stage: str = Form(""), conf
               "review": result.review_needed}
     return RedirectResponse(url=f"/projects/{project_id}?{urlencode(params, safe=',')}#working-script",
                             status_code=303)
+
+
+@router.post("/projects/{project_id}/stage/unconfirm", response_class=HTMLResponse)
+def unconfirm_stage(project_id: int, request: Request, stage: str = Form(""), db: Session = Depends(get_db)):
+    """[확정 차수 삭제]: 고른 차수(가장 나중 차수만)의 확정 버전과 인물표를 지운다. (stage_service.unconfirm)"""
+    project = project_service.get_project(db, project_id)
+    if project is None:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"message": "작품을 찾을 수 없습니다."}, status_code=404
+        )
+    try:
+        result = stage_service.unconfirm(db, project, stage)
+    except stage_service.StageError as exc:
+        logger.warning("확정 삭제 안 함: project=%s %s: %s", project_id, stage, exc)
+        return _render_detail(request, project, db=db, error=str(exc), status_code=400)
+    except Exception:
+        logger.exception("확정 삭제 중 오류: project=%s %s", project_id, stage)
+        return _render_detail(request, project, db=db, error="확정을 삭제하지 못했습니다. (logs/app.log 참고)",
+                              status_code=500)
+    params = {"unconfirmed": stage, "versions": result.versions, "bible": int(result.bible)}
+    return RedirectResponse(url=f"/projects/{project_id}?{urlencode(params)}#working-script", status_code=303)
 
 
 @router.post("/projects/{project_id}/convert", response_class=HTMLResponse)
